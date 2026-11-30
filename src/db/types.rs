@@ -185,7 +185,7 @@ pub struct MemorySummary {
     pub memory_type: Option<MemoryType>,
 }
 
-/// Classifies stored content, enabling targeted filtering.
+/// Classifies stored content for targeted filtering.
 #[derive(
     Debug,
     Clone,
@@ -201,35 +201,54 @@ pub struct MemorySummary {
 )]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
+#[schemars(description = "Stored content category for filtering.")]
 pub enum MemoryType {
-    /// Personal preferences, identity, or working style;
-    /// shared repository rules belong to project.
+    /// Personal preferences, identity, or working style. Shared repository rules belong to `project`.
+    #[schemars(
+        description = "Personal preferences, identity, working style. Shared repo rules: `project`."
+    )]
     User,
-    /// General codebase facts and shared rules: stack, current architecture, constraints;
-    /// choice rationale belongs to decision.
+    /// Codebase facts and shared rules, including the technology stack, architecture, and constraints.
+    /// The rationale for a choice belongs to `decision`.
+    #[schemars(
+        description = "Codebase facts and shared rules: stack, architecture, constraints. Choice rationale: `decision`."
+    )]
     #[default]
     Project,
-    /// Reusable external or domain knowledge: docs, API details, research synthesis;
-    /// general codebase facts belong to project.
+    /// Reusable external or domain knowledge, such as documentation, API details, or research findings.
+    /// Facts specific to the codebase belong to `project`.
+    #[schemars(
+        description = "Reusable domain knowledge: docs, API details, research synthesis. Codebase facts: `project`."
+    )]
     Reference,
-    /// Concrete action or follow-up, including unfinished research;
-    /// multi-step roadmaps belong to plan.
+    /// A concrete action or follow-up, including unfinished research. Multi-step roadmaps belong to `plan`.
+    #[schemars(
+        description = "Concrete action or follow-up, including unfinished research. Multi-step roadmap: `plan`."
+    )]
     Task,
-    /// Assessment or risk: comparative evaluations, audit/review results, suspected defects;
-    /// confirmed defects belong to issue.
+    /// An assessment or risk, such as a comparison, review, audit result, or suspected defect.
+    /// Confirmed defects belong to `issue`.
+    #[schemars(
+        description = "Assessment or risk: comparisons, reviews, audits, suspected defects. Confirmed defect: `issue`."
+    )]
     Finding,
-    /// Confirmed defect or bug, including root cause and fix;
-    /// remediation actions belong to task.
+    /// A confirmed defect, including its root cause and fix. Remediation actions belong to `task`.
+    #[schemars(description = "Confirmed defect, root cause, fix. Remediation action: `task`.")]
     Issue,
-    /// Recorded choice: chosen or rejected options and rationale;
-    /// a recommendation alone belongs to finding.
+    /// A recorded choice, including the options considered and the reasoning behind the choice.
+    /// A recommendation alone belongs to `finding`.
+    #[schemars(
+        description = "Recorded choice, options considered, rationale. Recommendation alone: `finding`."
+    )]
     Decision,
-    /// Multi-step strategy or phased roadmap linking tasks and decisions;
-    /// a single action belongs to task.
+    /// A multi-step strategy or phased roadmap that links tasks and decisions. A single action belongs to `task`.
+    #[schemars(
+        description = "Multi-step strategy or phased roadmap linking tasks and decisions. Single action: `task`."
+    )]
     Plan,
 }
 
-/// Tracks the lifecycle state of a memory; most useful for task and issue types.
+/// Tracks the lifecycle state of a memory, primarily for tasks, issues, and findings.
 #[derive(
     Debug,
     Clone,
@@ -244,14 +263,19 @@ pub enum MemoryType {
 )]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
+#[schemars(description = "Memory lifecycle state. Mostly for tasks, issues, findings.")]
 pub enum MemoryStatus {
-    /// Active and unresolved; the default when set without further qualification.
+    /// Active and still unresolved.
+    #[schemars(description = "Active, unresolved.")]
     Open,
-    /// Completed or fixed; no longer requires action.
+    /// Completed or fixed, with no further action required.
+    #[schemars(description = "Done or fixed. No action left.")]
     Resolved,
     /// Acknowledged but will not be addressed.
+    #[schemars(description = "Acknowledged. No fix planned.")]
     Wontfix,
     /// Postponed for later consideration.
+    #[schemars(description = "Postponed for later review.")]
     Deferred,
 }
 
@@ -270,14 +294,19 @@ pub enum MemoryStatus {
 )]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
+#[schemars(description = "Impact or urgency of finding, issue, or task.")]
 pub enum MemoryAttrSeverity {
-    /// Requires immediate attention; may block work or cause data loss.
+    /// Requires immediate attention because it may block work or cause data loss.
+    #[schemars(description = "Immediate attention. May block work or cause data loss.")]
     Critical,
-    /// Significant impact; should be addressed soon.
+    /// Significant impact that should be addressed soon.
+    #[schemars(description = "Significant impact. Address soon.")]
     High,
-    /// Noticeable impact; can be scheduled.
+    /// Noticeable impact that can be addressed on a normal schedule.
+    #[schemars(description = "Noticeable impact. Can schedule.")]
     Medium,
-    /// Minor impact; address when convenient.
+    /// Minor impact that can be addressed when convenient.
+    #[schemars(description = "Minor impact. Address when convenient.")]
     Low,
 }
 
@@ -296,14 +325,19 @@ pub enum MemoryAttrSeverity {
 )]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
+#[schemars(description = "Relative task priority.")]
 pub enum MemoryAttrPriority {
-    /// Needs immediate attention; blocks other work.
+    /// Requires immediate attention because it blocks other work.
+    #[schemars(description = "Immediate attention. Blocks other work.")]
     Urgent,
     /// Should be addressed soon.
+    #[schemars(description = "Address soon.")]
     High,
     /// Can be scheduled normally.
+    #[schemars(description = "Normal scheduling.")]
     Medium,
-    /// Address when convenient.
+    /// Can be addressed when convenient.
+    #[schemars(description = "Address when convenient.")]
     Low,
 }
 
@@ -322,12 +356,14 @@ pub enum MemoryAttrPriority {
 )]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
+#[schemars(description = "Decision outcome.")]
 pub enum MemoryAttrOutcome {
     /// Chosen and applied.
     Accepted,
     /// Evaluated and discarded.
     Rejected,
     /// Replaced by a later decision.
+    #[schemars(description = "Replaced by later decision.")]
     Superseded,
     /// Postponed; not yet resolved.
     Deferred,
@@ -349,44 +385,57 @@ pub enum MemoryAttrOutcome {
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
 pub enum MemoryAttrPhase {
-    /// Under construction; not yet approved.
+    /// Still being drafted and not yet approved.
+    #[schemars(description = "In preparation, not approved.")]
     Draft,
-    /// Signed off; ready to execute.
+    /// Signed off and ready to execute.
+    #[schemars(description = "Signed off. Ready to execute.")]
     Approved,
-    /// Currently in progress.
+    /// Currently being carried out.
+    #[schemars(description = "In progress.")]
     Active,
     /// Finished.
     Completed,
 }
 
-/// Typed extra fields stored in the attrs column; all fields are optional.
+/// Optional metadata stored in the `attrs` column. Fields without values are omitted from JSON.
 ///
-/// Omitted fields are excluded from JSON (they do not appear as null).
-/// Suggested fields by type:
-///   task: status, priority
-///   issue/finding: status, severity
-///   decision: outcome, reversible
-///   plan: phase
+/// Use status and priority for tasks, status and severity for issues and findings, outcome and
+/// reversibility for decisions, and phase for plans.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
+#[schemars(
+    description = "Typed metadata. All fields optional; omit unused fields.\n\n\
+        Suggested fields by type:\n\
+        - `task`: `status`, `priority`\n\
+        - `issue`/`finding`: `status`, `severity`\n\
+        - `decision`: `outcome`, `reversible`\n\
+        - `plan`: `phase`"
+)]
 pub struct MemoryAttrs {
-    /// Lifecycle state; most useful for task, issue, and finding memories.
+    /// Lifecycle state, most useful for tasks, issues, and findings.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Lifecycle state for tasks, issues, findings.")]
     pub status: Option<MemoryStatus>,
-    /// Urgency or impact level; most useful for issue and finding memories.
+    /// Urgency or impact of an issue or finding.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Impact or urgency for issues and findings.")]
     pub severity: Option<MemoryAttrSeverity>,
-    /// Relative priority; most useful for task memories.
+    /// Scheduling priority of a task relative to other work.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Relative priority for tasks.")]
     pub priority: Option<MemoryAttrPriority>,
-    /// Decision record outcome; set when memory_type is decision.
+    /// Disposition of an architectural or design decision.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Outcome for `decision` records.")]
     pub outcome: Option<MemoryAttrOutcome>,
-    /// Whether the decision can be reversed; set when memory_type is decision.
+    /// Whether the decision can be reversed.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Reversibility for `decision` records.")]
     pub reversible: Option<bool>,
-    /// Execution phase; set when memory_type is plan.
+    /// Current stage of a plan's execution.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Execution phase for `plan` records.")]
     pub phase: Option<MemoryAttrPhase>,
 }
 
@@ -434,16 +483,20 @@ pub struct Neighbors {
     pub incoming: Vec<NeighborInfo>,
 }
 
-/// Specifies which edge directions to follow during graph traversal.
+/// Specifies which edge directions to follow during breadth-first graph traversal.
 #[derive(Debug, Clone, Copy, Default, Deserialize, schemars::JsonSchema, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
+#[schemars(description = "BFS traversal direction.")]
 pub enum TraverseDirection {
-    /// Outgoing edges only (default).
+    /// Follows outgoing edges only. This is the default.
+    #[schemars(description = "Outgoing edges only (default).")]
     #[default]
     Out,
-    /// Follow incoming edges only.
+    /// Follows incoming edges only.
+    #[schemars(description = "Incoming edges only.")]
     In,
-    /// Follow both directions.
+    /// Follows both incoming and outgoing edges.
+    #[schemars(description = "Incoming and outgoing edges.")]
     Both,
 }
 

@@ -90,7 +90,7 @@ impl ServerProcess {
         self.list_tools(json!({}));
     }
 
-    fn list_tools(&mut self, params: Value) {
+    fn list_tools(&mut self, params: Value) -> Value {
         let response = self.request(json!({
             "jsonrpc": "2.0",
             "id": 2,
@@ -98,6 +98,7 @@ impl ServerProcess {
             "params": params
         }));
         assert!(response.get("result").is_some(), "{response}");
+        response
     }
 
     fn request(&mut self, request: Value) -> Value {
@@ -229,6 +230,10 @@ fn modern_client_uses_explicit_project_or_cwd_without_roots() {
                     .contains(&json!("2026-07-28")),
                 "{response}"
             );
+            assert_eq!(
+                response["result"]["instructions"],
+                include_str!("../src/mcp/instructions.md")
+            );
             assert!(!db_dir.path().join("worker.sock").exists());
         }
         server.list_tools(json!({"_meta": meta}));
@@ -244,6 +249,60 @@ fn modern_client_uses_explicit_project_or_cwd_without_roots() {
         server.assert_project(explicit.unwrap_or(&cwd_path));
         server.shutdown();
     }
+}
+
+#[test]
+fn mcp_publishes_tool_descriptions_and_schema_docs() {
+    let project = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let log = db_dir.path().join("tool-docs.log");
+    let mut server = ServerProcess::start(project.path(), db_dir.path(), &log);
+    let response = server.list_tools(json!({
+        "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+        }
+    }));
+    let tools = response["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 12);
+    for tool in tools {
+        assert!(
+            tool["description"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty() && text.is_ascii()),
+            "{tool}"
+        );
+    }
+    let schema_for =
+        |name: &str| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
+    let store = schema_for("memory_store");
+    assert_eq!(
+        store["properties"]["items"]["description"],
+        "Memories to store (1-100 per call)."
+    );
+    assert_eq!(store["properties"]["items"]["minItems"], 1);
+    assert_eq!(store["properties"]["items"]["maxItems"], 100);
+    assert_eq!(
+        store["$defs"]["MemoryAttrs"]["properties"]["reversible"]["description"],
+        "Reversibility for `decision` records."
+    );
+    let schema = schema_for("memory_traverse");
+    assert_eq!(
+        schema["properties"]["direction"]["description"],
+        "Edge direction: `out` (default, outgoing), `in` (incoming), or `both`."
+    );
+    let direction = &schema["$defs"]["TraverseDirection"];
+    assert_eq!(direction["description"], "BFS traversal direction.");
+    assert!(
+        direction["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|variant| variant["const"] == "both"
+                && variant["description"] == "Incoming and outgoing edges."),
+        "{schema}"
+    );
+    server.shutdown();
 }
 
 #[test]

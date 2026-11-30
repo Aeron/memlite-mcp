@@ -68,7 +68,7 @@ impl MemServer {
     /// Embeds all items through one batched FastEmbed call. Returns identifiers in input order.
     /// Fails atomically: if any item is invalid or any insert fails, nothing is written.
     #[tool(
-        description = "Store one or more memories in one call. Before storing, call memory_tags to reuse the taxonomy, then memory_search for the same concept; if distance < 0.15, inspect the full record and update only if it records the same fact or decision. Store only information that will save meaningful future effort. Embeds all items through one batched FastEmbed call and inserts them atomically. Returns {\"ids\":[...]} in input order. All succeed or all fail. Maximum 100 items."
+        description = "Store 1-100 memories. One embedding batch request; atomic insert. TOON object: `ids` in input order. Store only what saves future effort. Call `memory_tags` to reuse tags, then `memory_search` for same concept. Distance <0.15? Fetch full record. Update only if same fact or decision."
     )]
     async fn memory_store(
         &self,
@@ -146,7 +146,7 @@ impl MemServer {
     ///
     /// Skips embedding entirely when no DB file exists yet.
     #[tool(
-        description = "Search memories by semantic similarity before investigating, debugging, or implementing. Cosine selects candidates; keyword overlap determines final order, cosine breaks ties. Distances may be out of order; no relevance cutoff. Distance: <0.15 likely same concept, <0.40 related, 0.40-0.70 weak, >0.70 unrelated. effective_confidence >=0.8 is reliable, 0.5-0.8 warrants caution, <0.5 is potentially stale. Content is omitted by default; compact results include the required summary. Pass include_content=true for full context and content; full results omit redundant summary."
+        description = "Search by meaning before investigation, debugging, or implementation. Cosine picks candidates; keyword overlap ranks; cosine breaks ties. No distance cutoff; distances may be out of order. Distance: <0.15 likely same concept; 0.15 to <0.40 related; 0.40-0.70 weak; >0.70 unrelated. `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use. Compact blocks with summary by default. `include_content=true`: full context and content, no summary."
     )]
     async fn memory_search(
         &self,
@@ -192,7 +192,7 @@ impl MemServer {
 
     /// Returns memories ordered newest-first with optional tag filtering and pagination.
     #[tool(
-        description = "List stored memories, newest first. effective_confidence >=0.8 is reliable, 0.5-0.8 warrants caution, <0.5 is potentially stale. Supports pagination via limit and offset. include_content defaults to true and full results omit redundant summary. Pass false for compact selection output; fetch selected full memories with memory_list(ids=[...])."
+        description = "List memories, newest first. Page with `limit` and `offset`. Fetch exact records with `ids`. `include_content=true` (default): full context and content, no summary. `false`: compact blocks with summary. `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use."
     )]
     async fn memory_list(
         &self,
@@ -237,7 +237,7 @@ impl MemServer {
 
     /// Returns each distinct tag with its occurrence count, ordered by frequency.
     #[tool(
-        description = "Return all tags as a compact tag-to-count object. Call this before memory_store to reuse existing tags and keep the taxonomy consistent."
+        description = "List all tags and counts as TOON object. Call before `memory_store`; reuse tags, avoid synonyms."
     )]
     async fn memory_tags(
         &self,
@@ -258,7 +258,7 @@ impl MemServer {
 
     /// Removes the memory with the given row identifier; returns whether a row was deleted.
     #[tool(
-        description = "Delete a memory by its numeric id only when it is fully obsolete or factually wrong. Preserve completed history by using memory_update with attrs.status=resolved for resolved tasks, findings, and issues. Returns whether a memory was actually removed."
+        description = "Delete memory by numeric `id` only if fully obsolete or factually wrong. Keep history: use `memory_update` with `attrs.status=resolved` for completed tasks, findings, or issues. TOON object: `deleted`, `id`."
     )]
     async fn memory_delete(
         &self,
@@ -273,7 +273,7 @@ impl MemServer {
 
     /// Updates one or more fields of an existing memory, re-embedding when `content` changes.
     #[tool(
-        description = "Update an existing memory. Provide id plus any fields to change. Updating content triggers re-embedding. Blank summaries are rejected."
+        description = "Update memory by `id`. Pass only fields to change; at least one required. Each update resets decay clock. Re-embed if `content` provided. No blank content or summary."
     )]
     async fn memory_update(
         &self,
@@ -362,7 +362,7 @@ impl MemServer {
 
     /// Resets the decay clock on multiple memories in a single operation.
     #[tool(
-        description = "Reset the decay clock (last_seen_at = now) on a list of memory ids without changing any other field. Returns the count of memories actually updated. Use after confirming multiple memories are still accurate in the same session."
+        description = "Reset decay clock (`last_seen_at` = now) for given `ids`. No other changes. Use after confirming memories still accurate. TOON object: `revalidated` count."
     )]
     async fn memory_revalidate(
         &self,
@@ -386,7 +386,7 @@ impl MemServer {
 
     /// Returns the direct neighbors of a memory: nodes it links to and nodes that link to it.
     #[tool(
-        description = "Returns immediate in-neighbors and out-neighbors as compact selection rows with id, kind, memory_type, and summary. Optional kind filter restricts to one edge type. Fetch selected full memories with memory_list(ids=[...])."
+        description = "One hop in and out from memory `id`. Optional `kind` filter. TOON object: `outgoing` and `incoming` rows (`id`, `kind`, `memory_type`, `summary`). Fetch full records with `memory_list(ids=[...])`."
     )]
     async fn memory_neighbors(
         &self,
@@ -405,7 +405,7 @@ impl MemServer {
 
     /// BFS traversal from a starting memory node.
     #[tool(
-        description = "BFS traversal from a memory node up to a given depth. Returns compact node selection rows and traversed edges. direction: 'out' (default) follows outgoing relations, 'in' follows incoming, 'both' follows all. Optional kind filter restricts which edges are traversed. Fetch selected full memories with memory_list(ids=[...])."
+        description = "Walk graph breadth-first from `start_id` up to `depth`. `direction`: `out` (default, outgoing), `in` (incoming), `both`. Optional `kind` filter. TOON object: compact `nodes`, traversed `edges`. Fetch full records with `memory_list(ids=[...])`."
     )]
     async fn memory_traverse(
         &self,
@@ -426,7 +426,7 @@ impl MemServer {
 
     /// Finds the shortest directed path between two memory nodes.
     #[tool(
-        description = "Finds the shortest directed path between two memory nodes via outgoing relations. Returns compact memory selection rows and relation kinds. Use to understand how one concept connects to another, then fetch selected full memories with memory_list(ids=[...])."
+        description = "Find shortest directed path from `from_id` to `to_id`. Outgoing edges only. TOON object: `found`, `path` with compact nodes and edge kinds. Fetch full records with `memory_list(ids=[...])`."
     )]
     async fn memory_path(
         &self,
@@ -446,7 +446,7 @@ impl MemServer {
 
     /// Returns the most-connected memories ranked by total relation degree.
     #[tool(
-        description = "Returns the top-N most connected memory nodes by total relation degree (outgoing + incoming). These are the 'hub' memories that the rest of the graph revolves around. Useful for orientation at the start of a session."
+        description = "Rank memories by total edge count (incoming + outgoing). Return up to `top_n` hubs. Use early to orient in unfamiliar project."
     )]
     async fn memory_hubs(
         &self,
@@ -462,7 +462,7 @@ impl MemServer {
 
     /// Returns graph-level aggregate statistics.
     #[tool(
-        description = "Returns graph-level statistics: total memory count, breakdown by memory type, total relation edges, and distinct relation kind labels. Counts are global (not scoped to an agent), matching the rest of the graph tools. Good starting point for understanding the shape of the memory graph."
+        description = "Check graph size and mix. TOON object: `total_memories`, `by_type` counts, `total_relations`, distinct `relation_kinds`. Project-wide, not per agent."
     )]
     async fn memory_stats(
         &self,

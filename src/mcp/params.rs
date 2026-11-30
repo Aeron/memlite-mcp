@@ -6,129 +6,196 @@ use crate::db::{
     MemoryStatus, MemoryType, TraverseDirection,
 };
 
+const MEMORY_TYPE_GUIDANCE: &str = "Classify content, not activity or source.\n\
+    Research: external knowledge `reference`, codebase facts `project`, evaluations `finding`,\n\
+    choices `decision`, unfinished research `task`.\n\
+    Feedback: personal preferences `user`, shared rules `project`, work evaluations `finding`,\n\
+    confirmed bugs `issue`.\n\
+    Problem records: `finding` or `issue`. Remediation: `task`. Recommendation alone: `finding`.\n\
+    Project-local assessments, defects, choices, actions, roadmaps: specific type, not `project`.\n\
+    Uncertain facts: adjust `confidence`. Completion does not change type.";
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SearchParams {
-    /// Natural-language query; results are ranked by cosine similarity.
-    #[schemars(length(min = 1))]
+    /// Natural-language query used to find semantically related memories.
+    #[schemars(description = "Natural-language query.", length(min = 1))]
     pub query: String,
-    /// Maximum number of results to return (default: 10, max: 100).
-    #[schemars(range(max = 100))]
+    /// Maximum number of results to return. The default is 10 and the maximum is 100.
+    #[schemars(description = "Result limit (default 10, max 100).", range(max = 100))]
     pub limit: Option<u32>,
-    /// Full context and content in each result (default: false).
-    /// Compact selection output when false includes the required summary.
+    /// Whether to include full context and content instead of the summary.
+    /// By default, results are compact and include the summary.
+    #[schemars(
+        description = "Full context and content when true; compact blocks with summary when false (default)."
+    )]
     pub include_content: Option<bool>,
-    /// Restricts results to memories that carry all of the given tags.
+    /// Tags that must all be present on a matching memory.
+    #[schemars(description = "Tag filter. All given tags must match.")]
     pub tags: Option<Vec<String>>,
-    /// Restricts results to memories of the given type.
+    /// Memory type that a result must match.
+    #[schemars(description = "Exact memory type filter.")]
     pub memory_type: Option<MemoryType>,
-    /// Restricts results to memories with the given status.
+    /// Lifecycle status that a result must match.
+    #[schemars(description = "Exact lifecycle status filter.")]
     pub status: Option<MemoryStatus>,
-    /// Restricts results to memories with the given severity.
+    /// Severity that a result must match.
+    #[schemars(description = "Exact severity filter.")]
     pub severity: Option<MemoryAttrSeverity>,
-    /// Restricts results to memories with the given priority.
+    /// Priority that a result must match.
+    #[schemars(description = "Exact priority filter.")]
     pub priority: Option<MemoryAttrPriority>,
-    /// Restricts results to memories with the given decision outcome.
+    /// Decision outcome that a result must match.
+    #[schemars(description = "Exact decision outcome filter.")]
     pub outcome: Option<MemoryAttrOutcome>,
-    /// Restricts results to memories with the given plan phase.
+    /// Plan phase that a result must match.
+    #[schemars(description = "Exact plan phase filter.")]
     pub phase: Option<MemoryAttrPhase>,
-    /// Restricts results to memories whose refs array contains this substring.
-    /// Uses literal matching without path normalization; query file refs using the
-    /// same single-root or root-prefixed form used when storing them.
+    /// Literal substring that must occur in at least one stored reference.
+    /// Paths are not normalized, so use the same project-relative or root-prefixed form as stored.
+    #[schemars(
+        description = "Literal substring of any `refs` entry. No path normalization.\n\
+            Use stored path form: project-relative or root-prefixed."
+    )]
     pub refs_contain: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ListParams {
-    /// Maximum number of results per page (default: 20, max: 100).
-    #[schemars(range(max = 100))]
+    /// Maximum number of results per page, capped at 100.
+    /// The default is 20, or the number of identifiers supplied in `ids`.
+    #[schemars(
+        description = "Page size (default 20, or count of `ids` if given; max 100).",
+        range(max = 100)
+    )]
     pub limit: Option<u32>,
-    /// Zero-based offset for pagination (default: 0).
+    /// Number of results to skip before returning a page. Defaults to zero.
+    #[schemars(description = "Zero-based page offset (default 0).")]
     pub offset: Option<u32>,
-    /// Exact numeric identifiers to fetch; maximum 100. Missing identifiers are omitted.
-    /// Results remain ordered newest first, not in input order.
-    #[schemars(length(max = 100))]
+    /// Up to 100 exact numeric memory identifiers to fetch.
+    /// Missing records are omitted. Results are ordered newest first, regardless of input order.
+    #[schemars(
+        description = "Exact numeric identifiers (max 100). Skip missing records. Newest first, not input order.",
+        length(max = 100)
+    )]
     pub ids: Option<Vec<i64>>,
-    /// Full context and content in each result (default: true).
-    /// Full output omits redundant summary.
+    /// Whether to include full context and content instead of the summary.
+    /// Full results are returned by default. Pass `false` for compact results with the summary.
+    #[schemars(
+        description = "Full context and content, no summary, when true (default). Compact blocks with summary when false."
+    )]
     pub include_content: Option<bool>,
-    /// Restricts results to memories that carry all of the given tags.
+    /// Tags that must all be present on a matching memory.
+    #[schemars(description = "Tag filter. All given tags must match.")]
     pub tags: Option<Vec<String>>,
-    /// Restricts results to memories of the given type.
+    /// Memory type that a result must match.
+    #[schemars(description = "Exact memory type filter.")]
     pub memory_type: Option<MemoryType>,
-    /// Restricts results to memories with the given status.
+    /// Lifecycle status that a result must match.
+    #[schemars(description = "Exact lifecycle status filter.")]
     pub status: Option<MemoryStatus>,
-    /// Restricts results to memories with the given severity.
+    /// Severity that a result must match.
+    #[schemars(description = "Exact severity filter.")]
     pub severity: Option<MemoryAttrSeverity>,
-    /// Restricts results to memories with the given priority.
+    /// Priority that a result must match.
+    #[schemars(description = "Exact priority filter.")]
     pub priority: Option<MemoryAttrPriority>,
-    /// Restricts results to memories with the given decision outcome.
+    /// Decision outcome that a result must match.
+    #[schemars(description = "Exact decision outcome filter.")]
     pub outcome: Option<MemoryAttrOutcome>,
-    /// Restricts results to memories with the given plan phase.
+    /// Plan phase that a result must match.
+    #[schemars(description = "Exact plan phase filter.")]
     pub phase: Option<MemoryAttrPhase>,
-    /// Restricts results to memories whose refs array contains this substring.
-    /// Uses literal matching without path normalization; query file refs using the
-    /// same single-root or root-prefixed form used when storing them.
+    /// Literal substring that must occur in at least one stored reference.
+    /// Paths are not normalized, so use the same project-relative or root-prefixed form as stored.
+    #[schemars(
+        description = "Literal substring of any `refs` entry. No path normalization.\n\
+            Use stored path form: project-relative or root-prefixed."
+    )]
     pub refs_contain: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreItem {
-    /// Full text to embed and store.
-    #[schemars(length(min = 1))]
+    /// Full memory text. This is the only field used to generate the embedding.
+    #[schemars(description = "Full text to embed and store.", length(min = 1))]
     pub content: String,
     /// One-sentence description for quick recall without reading the full content.
-    #[schemars(length(min = 1))]
+    #[schemars(
+        description = "One sentence for quick recall. No repeat of full content.",
+        length(min = 1)
+    )]
     pub summary: String,
-    /// Grouping labels; reuse existing tags, lowercase, singular where natural
-    /// (e.g. ["architecture", "auth", "bug"]).
+    /// Labels for grouping related memories. Reuse existing lowercase tags and prefer singular
+    /// forms when natural, such as `architecture`, `auth`, and `bug`.
+    #[schemars(
+        description = "Grouping labels. Reuse lowercase tags, singular where natural: `architecture`, `auth`, `bug`."
+    )]
     pub tags: Option<Vec<String>>,
-    /// Background rationale for this memory.
+    /// Rationale for this memory, including constraints and trade-offs that explain why it matters.
+    #[schemars(description = "Rationale, constraints, trade-offs. Record why, not summary.")]
     pub context: Option<String>,
-    /// Structured category; required. Classify content, not activity or source.
-    /// "user" (personal preferences), "project" (general codebase facts/shared rules),
-    /// "reference" (reusable knowledge/research synthesis), "task" (action),
-    /// "finding" (assessment/risk), "issue" (confirmed defect), "decision"
-    /// (recorded choice/rationale), "plan" (multi-step strategy/roadmap).
-    /// Research: external knowledge is "reference"; codebase facts "project";
-    /// evaluations "finding"; choices "decision"; unfinished research "task".
-    /// Feedback: personal preferences are "user"; shared rules "project";
-    /// work evaluations "finding"; confirmed bugs "issue".
-    /// Keep problem records as "finding"/"issue"; remediation actions are "task".
-    /// Recommendations alone are "finding"; recorded choices are "decision".
-    /// Project-local assessments, defects, choices, actions, and roadmaps use
-    /// their specific types, not "project".
-    /// Use confidence for uncertain facts; completed records keep their type.
+    /// Required category for the content itself, regardless of what activity or source produced it.
+    /// Research can yield a `reference` for external knowledge, `project` for codebase facts,
+    /// `finding` for an evaluation, `decision` for a choice, or `task` for unfinished work.
+    /// Feedback can yield a `user` preference, a `project` rule, a `finding` about the work, or
+    /// an `issue` for a confirmed bug.
+    ///
+    /// Use `finding` or `issue` for the problem and `task` for the remediation. A recommendation
+    /// alone belongs to `finding`; a recorded choice belongs to `decision`. Use specific types
+    /// for project-local work rather than classifying everything as `project`. Record uncertainty
+    /// in `confidence`. Completing work does not change its type.
+    #[schemars(description = format!("Required category. {MEMORY_TYPE_GUIDANCE}"))]
     pub memory_type: MemoryType,
-    /// Initial confidence score in [0, 1] (default 1.0): 0.5-0.7 for
-    /// speculative or inferred information, 0.8-0.9 for believed but
-    /// unverified information, 1.0 for confirmed information.
-    #[schemars(range(min = 0.0, max = 1.0))]
+    /// Initial confidence score in [0, 1]. Use 0.5 to 0.7 for speculation or inference, 0.8 to 0.9
+    /// for information believed but not verified, and 1.0 for confirmed information (the default).
+    #[schemars(
+        description = "Base confidence [0, 1]. 0.5-0.7 speculative or inferred; 0.8-0.9 believed, not verified;\n\
+            1.0 confirmed (default).",
+        range(min = 0.0, max = 1.0)
+    )]
     pub confidence: Option<f64>,
-    /// Per-day confidence decay rate in [0, 1] (default 0.0): 0.0 for stable
-    /// facts and decisions, 0.005-0.01 for slowly drifting details,
-    /// 0.02-0.05 for environment state or workarounds, 0.1+ for
-    /// time-sensitive information.
-    #[schemars(range(min = 0.0, max = 1.0))]
+    /// Amount of confidence lost per day, in [0, 1]. The default is 0.0 for stable facts and
+    /// decisions. Use 0.005 to 0.01 for slowly drifting details, 0.02 to 0.05 for environment state
+    /// or workarounds, and 0.1 or more for time-sensitive information.
+    #[schemars(
+        description = "Daily confidence decay [0, 1]. 0.0 stable facts and decisions (default); 0.005-0.01 slow drift;\n\
+            0.02-0.05 environment state or workarounds; 0.1+ time-sensitive.",
+        range(min = 0.0, max = 1.0)
+    )]
     pub decay_rate: Option<f64>,
-    /// Typed metadata: status for tasks, findings, or issues; severity for
-    /// findings or issues; priority for tasks; outcome and reversible for
-    /// decisions; phase for plans.
+    /// Optional metadata appropriate to the memory type. See [`MemoryAttrs`] for the fields.
+    #[schemars(
+        description = "Typed metadata: `status` for tasks, findings, issues; `severity` for findings, issues;\n\
+            `priority` for tasks; `outcome` and `reversible` for decisions; `phase` for plans."
+    )]
     pub attrs: Option<MemoryAttrs>,
-    /// Outgoing one-way links to existing memories as {"<target_id>": "<kind>"};
-    /// common kinds: caused_by, causes, blocks, depends_on, supersedes,
-    /// related_to, duplicate_of.
+    /// Outgoing links to existing memories, keyed by target identifier with the relation kind as
+    /// the value. Common kinds include `caused_by`, `causes`, `blocks`, `depends_on`, `supersedes`,
+    /// `related_to`, and `duplicate_of`.
+    #[schemars(
+        description = "One-way links to existing memories: `{\"<target_id>\": \"<kind>\"}`.\n\
+            Common kinds: `caused_by`, `causes`, `blocks`, `depends_on`, `supersedes`, `related_to`,\n\
+            `duplicate_of`."
+    )]
     pub relations: Option<std::collections::BTreeMap<String, String>>,
-    /// External pointers such as file paths, symbols, URLs, or issue
-    /// identifiers. Use project-relative file paths in single-project workspaces;
-    /// prefix the project root directory name in multi-project workspaces. Paths
-    /// remain exactly as provided.
+    /// External references such as file paths, symbols, URLs, and issue identifiers. Use
+    /// project-relative file paths for a single project and prefix the project root directory
+    /// name when working across multiple projects. References are stored as supplied.
+    #[schemars(
+        description = "External pointers: file paths, symbols, URLs, issue identifiers.\n\
+            File paths: project-relative for one project; prefix root directory name for multiple projects.\n\
+            Stored verbatim."
+    )]
     pub refs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct StoreParams {
-    /// Items to store; maximum 100 per call.
-    #[schemars(length(min = 1, max = 100))]
+    /// Batch of 1 to 100 memories to store in a single transaction.
+    #[schemars(
+        description = "Memories to store (1-100 per call).",
+        length(min = 1, max = 100)
+    )]
     pub items: Vec<StoreItem>,
 }
 
@@ -137,110 +204,149 @@ pub struct EmptyParams {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct DeleteParams {
-    /// Numeric identifier of the memory to delete (from memory_store or memory_list).
+    /// Numeric identifier of the memory to delete, as returned by `memory_store` or `memory_list`.
+    #[schemars(
+        description = "Numeric identifier to delete (from `memory_store` or `memory_list`)."
+    )]
     pub id: i64,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RevalidateParams {
-    /// Numeric identifiers of the memories to revalidate; resets the decay clock on each.
-    #[schemars(length(min = 1, max = 100))]
+    /// Numeric identifiers of 1 to 100 memories to revalidate. Revalidation resets the decay
+    /// clock without changing any other field.
+    #[schemars(
+        description = "Numeric identifiers to revalidate (1-100). Reset decay clock only.",
+        length(min = 1, max = 100)
+    )]
     pub ids: Vec<i64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct NeighborsParams {
-    /// Numeric id of the memory to get neighbors for.
+    /// Numeric identifier of the memory whose direct neighbors are requested.
+    #[schemars(description = "Numeric identifier of seed memory.")]
     pub id: i64,
-    /// Optional relation kind filter (e.g. "blocks", "caused_by").
-    /// When omitted, all edge kinds are returned.
+    /// Optional exact relation kind, such as `blocks` or `caused_by`. If omitted, all relation
+    /// kinds are included.
+    #[schemars(
+        description = "Exact relation kind filter, e.g. `blocks`, `caused_by`. Omit for all kinds."
+    )]
     pub kind: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TraverseParams {
-    /// Numeric id of the start memory.
+    /// Numeric identifier of the memory where traversal begins.
+    #[schemars(description = "Numeric identifier of start memory.")]
     pub start_id: i64,
-    /// BFS depth limit; default 2, max 5.
-    #[schemars(range(min = 1, max = 5))]
+    /// Maximum depth of the breadth-first traversal. The default is 2 and the maximum is 5.
+    #[schemars(
+        description = "BFS depth limit (default 2, max 5).",
+        range(min = 1, max = 5)
+    )]
     pub depth: Option<u32>,
-    /// Optional relation kind filter; only edges with this exact kind are traversed.
+    /// Optional exact relation kind. Traversal follows all kinds when this filter is omitted.
+    #[schemars(description = "Exact relation kind filter. Omit to traverse all kinds.")]
     pub kind: Option<String>,
-    /// Edge direction to follow: "out" (default), "in", or "both".
+    /// Direction of edges to follow. Traversal follows only outgoing edges by default.
+    #[schemars(
+        description = "Edge direction: `out` (default, outgoing), `in` (incoming), or `both`."
+    )]
     pub direction: Option<TraverseDirection>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PathParams {
-    /// Numeric id of the start memory.
+    /// Numeric identifier of the memory at the start of the path.
+    #[schemars(description = "Numeric identifier of start memory.")]
     pub from_id: i64,
-    /// Numeric id of the destination memory.
+    /// Numeric identifier of the memory at the end of the path.
+    #[schemars(description = "Numeric identifier of destination memory.")]
     pub to_id: i64,
-    /// Maximum hops to explore before giving up; default 6, max 10.
-    #[schemars(range(min = 1, max = 10))]
+    /// Maximum number of hops to search for a path. The default is 6 and the maximum is 10.
+    #[schemars(
+        description = "Hop limit (default 6, max 10).",
+        range(min = 1, max = 10)
+    )]
     pub max_hops: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct HubsParams {
-    /// Number of top hubs to return; default 10, max 50.
-    #[schemars(range(min = 1, max = 50))]
+    /// Number of the most-connected memories to return. The default is 10 and the maximum is 50.
+    #[schemars(
+        description = "Hub count (default 10, max 50).",
+        range(min = 1, max = 50)
+    )]
     pub top_n: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct UpdateParams {
     /// Numeric identifier of the memory to update.
+    #[schemars(description = "Numeric identifier to update.")]
     pub id: i64,
-    /// Replacement content; triggers re-embedding when provided.
-    #[schemars(length(min = 1))]
+    /// Replacement text to embed and store. Supplying this field regenerates the embedding.
+    #[schemars(
+        description = "Replacement content. Triggers re-embedding.",
+        length(min = 1)
+    )]
     pub content: Option<String>,
-    /// Replacement summary; blank values are rejected.
+    /// Replacement one-sentence summary. Blank values are rejected.
+    #[schemars(description = "Replacement summary. No blank values.")]
     pub summary: Option<String>,
-    /// Replacement grouping labels; reuse existing tags, lowercase, singular
-    /// where natural.
+    /// Complete replacement set of tags. Pass an empty array to clear the existing tags. Reuse
+    /// lowercase labels and prefer singular forms when natural.
+    #[schemars(
+        description = "Full replacement tags. `[]` clears. Reuse lowercase tags, singular where natural."
+    )]
     pub tags: Option<Vec<String>>,
-    /// Replacement context; pass empty string to clear the field.
+    /// Replacement context explaining the memory's rationale. An empty string clears the field.
+    #[schemars(description = "Replacement rationale. Empty string clears.")]
     pub context: Option<String>,
-    /// Replacement confidence score in [0, 1]: 0.5-0.7 for speculative or
-    /// inferred information, 0.8-0.9 for believed but unverified information,
-    /// 1.0 for confirmed information.
-    #[schemars(range(min = 0.0, max = 1.0))]
+    /// Replacement confidence score in [0, 1]. See [`StoreItem::confidence`] for example ranges.
+    #[schemars(
+        description = "Replacement confidence [0, 1]. 0.5-0.7 speculative or inferred; 0.8-0.9 believed, not verified;\n\
+            1.0 confirmed.",
+        range(min = 0.0, max = 1.0)
+    )]
     pub confidence: Option<f64>,
-    /// Replacement per-day confidence decay rate in [0, 1]: 0.0 for stable
-    /// facts and decisions, 0.005-0.01 for slowly drifting details,
-    /// 0.02-0.05 for environment state or workarounds, 0.1+ for
-    /// time-sensitive information.
-    #[schemars(range(min = 0.0, max = 1.0))]
+    /// Replacement amount of confidence lost per day, in [0, 1]. See [`StoreItem::decay_rate`]
+    /// for example rates.
+    #[schemars(
+        description = "Replacement daily confidence decay [0, 1]. 0.0 stable facts and decisions; 0.005-0.01 slow drift;\n\
+            0.02-0.05 environment state or workarounds; 0.1+ time-sensitive.",
+        range(min = 0.0, max = 1.0)
+    )]
     pub decay_rate: Option<f64>,
-    /// Replacement structured category. Classify content, not activity or source.
-    /// "user" (personal preferences), "project" (general codebase facts/shared rules),
-    /// "reference" (reusable knowledge/research synthesis), "task" (action),
-    /// "finding" (assessment/risk), "issue" (confirmed defect), "decision"
-    /// (recorded choice/rationale), "plan" (multi-step strategy/roadmap).
-    /// Research: external knowledge is "reference"; codebase facts "project";
-    /// evaluations "finding"; choices "decision"; unfinished research "task".
-    /// Feedback: personal preferences are "user"; shared rules "project";
-    /// work evaluations "finding"; confirmed bugs "issue".
-    /// Keep problem records as "finding"/"issue"; remediation actions are "task".
-    /// Recommendations alone are "finding"; recorded choices are "decision".
-    /// Project-local assessments, defects, choices, actions, and roadmaps use
-    /// their specific types, not "project".
-    /// Use confidence for uncertain facts; completed records keep their type.
+    /// Replacement category for the memory's content. See [`StoreItem::memory_type`] for
+    /// classification guidance.
+    #[schemars(description = format!("Replacement category. {MEMORY_TYPE_GUIDANCE}"))]
     pub memory_type: Option<MemoryType>,
-    /// Replacement typed metadata; replaces the full set when provided.
-    /// Status applies to tasks, findings, or issues; severity to findings or
-    /// issues; priority to tasks; outcome and reversible to decisions; phase
-    /// to plans. An empty object clears all metadata.
+    /// Complete replacement set of typed metadata. An empty object clears it. See
+    /// [`MemoryAttrs`] for which fields apply to each memory type.
+    #[schemars(
+        description = "Full replacement metadata. `{}` clears. `status` for tasks, findings, issues;\n\
+            `severity` for findings, issues; `priority` for tasks; `outcome` and `reversible` for decisions;\n\
+            `phase` for plans."
+    )]
     pub attrs: Option<MemoryAttrs>,
-    /// Replacement outgoing one-way links to existing memories as
-    /// {"<target_id>": "<kind>"}; common kinds: caused_by, causes, blocks,
-    /// depends_on, supersedes, related_to, duplicate_of. An empty object clears all links.
+    /// Complete replacement set of outgoing links. An empty object clears them. See
+    /// [`StoreItem::relations`] for the representation and common relation kinds.
+    #[schemars(
+        description = "Full replacement one-way links to existing memories: `{\"<target_id>\": \"<kind>\"}`. `{}` clears.\n\
+            Common kinds: `caused_by`, `causes`, `blocks`, `depends_on`, `supersedes`, `related_to`,\n\
+            `duplicate_of`."
+    )]
     pub relations: Option<std::collections::BTreeMap<String, String>>,
-    /// Replacement external pointers such as file paths, symbols, URLs, or
-    /// issue identifiers. Use project-relative file paths in single-project
-    /// workspaces; prefix the project root directory name in multi-project
-    /// workspaces. Paths remain exactly as provided. An empty array clears all refs.
+    /// Complete replacement set of external references. An empty array clears them. See
+    /// [`StoreItem::refs`] for file path conventions.
+    #[schemars(
+        description = "Full replacement pointers: file paths, symbols, URLs, issue identifiers. `[]` clears.\n\
+            File paths: project-relative for one project; prefix root directory name for multiple projects.\n\
+            Stored verbatim."
+    )]
     pub refs: Option<Vec<String>>,
 }
 
@@ -322,10 +428,11 @@ mod tests {
                 "Classify content, not activity or source",
                 "Research:",
                 "Feedback:",
-                "Keep problem records",
-                "Recommendations alone",
-                "Project-local assessments",
-                "Use confidence",
+                "Problem records: `finding` or `issue`",
+                "Recommendation alone: `finding`",
+                "specific type, not `project`",
+                "Uncertain facts: adjust `confidence`",
+                "Completion does not change type",
             ] {
                 assert!(description.contains(guidance), "missing {guidance}");
             }
@@ -333,14 +440,14 @@ mod tests {
             // Checking shared type boundaries alongside field-level guidance
             let types = schema["$defs"]["MemoryType"].to_string();
             for guidance in [
-                "shared repository rules belong to project",
-                "choice rationale belongs to decision",
+                "Shared repo rules: `project`",
+                "Choice rationale: `decision`",
                 "research synthesis",
                 "unfinished research",
-                "confirmed defects belong to issue",
-                "remediation actions belong to task",
-                "a recommendation alone belongs to finding",
-                "a single action belongs to task",
+                "Confirmed defect: `issue`",
+                "Remediation action: `task`",
+                "Recommendation alone: `finding`",
+                "Single action: `task`",
             ] {
                 assert!(types.contains(guidance), "missing {guidance}");
             }
