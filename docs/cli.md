@@ -15,7 +15,7 @@ precedence. Global flags work before or after nested commands under both
 
 | Flag | Environment variable | Default | Description |
 |---|---|---|---|
-| `--project-path` | `MEMLITE_PROJECT_PATH` | First usable MCP workspace root under `serve`, then the working directory. The working directory under `tool`. | Project identity, resolved to an absolute path before database selection. |
+| `--project-path` | `MEMLITE_PROJECT_PATH` | First usable legacy MCP root under `serve`, otherwise the working directory. The working directory under `tool`. | Project identity, resolved to an absolute path before database selection. |
 | `--db-dir` | `MEMLITE_DB_DIR` | OS data directory / `memlite-mcp` | Directory for per-project databases. See [storage locations](configuration.md#storage-locations). |
 | `--allow-root` | `MEMLITE_ALLOW_ROOT` | `false` | Allows `/` as the project path. This shares one database across the filesystem. |
 | `--allow-home` | `MEMLITE_ALLOW_HOME` | `false` | Allows the home directory as the project path. This can combine unrelated projects. |

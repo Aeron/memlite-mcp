@@ -15,11 +15,12 @@ Choose either the command or the config-file option for your client. Merge
 snippets into existing files rather than replacing other settings. The examples
 use user-level configuration so you do not need to repeat setup for each project.
 
-MemLite selects a project from MCP workspace roots, then the server's working
-directory. Launch clients from the project directory if they do not provide roots.
-Clients resolving to the same project path share its database. For explicit
-selection or a stable multi-root identity, use `--project-path` or
-`MEMLITE_PROJECT_PATH`. See [project identity](configuration.md#project-identity).
+With no explicit project path, MemLite uses the server's working directory
+for MCP `2026-07-28`. Legacy clients that advertise `roots` can supply a
+workspace root instead. Clients resolving to the same project path share its
+database. For explicit selection or a stable multi-root identity, use
+`--project-path` or `MEMLITE_PROJECT_PATH`. See
+[project identity](configuration.md#project-identity).
 
 ## Claude Code
 

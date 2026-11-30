@@ -1,8 +1,8 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
-    process::{Child, ChildStdin, Command, Stdio},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
     time::Duration,
@@ -18,11 +18,20 @@ struct ServerProcess {
 }
 
 impl ServerProcess {
-    fn start(project: &std::path::Path, db_dir: &std::path::Path, log: &std::path::Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_memlite"))
+    fn start(project: &Path, db_dir: &Path, log: &Path) -> Self {
+        Self::start_in(db_dir, Some(project), db_dir, log)
+    }
+
+    fn start_in(cwd: &Path, project: Option<&Path>, db_dir: &Path, log: &Path) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_memlite"));
+        command
             .arg("serve")
-            .arg("--project-path")
-            .arg(project)
+            .current_dir(cwd)
+            .env_remove("MEMLITE_PROJECT_PATH");
+        if let Some(project) = project {
+            command.arg("--project-path").arg(project);
+        }
+        let mut child = command
             .arg("--db-dir")
             .arg(db_dir)
             .arg("--log-file")
@@ -54,7 +63,7 @@ impl ServerProcess {
         self.initialize_with_capabilities(json!({}));
     }
 
-    fn initialize_with_capabilities(&mut self, capabilities: Value) {
+    fn begin_initialize(&mut self, capabilities: Value) {
         let response = self.request(json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -65,16 +74,28 @@ impl ServerProcess {
                 "clientInfo": { "name": "worker-test", "version": "1" }
             }
         }));
-        assert!(response.get("result").is_some(), "{response}");
+        assert_eq!(
+            response["result"]["protocolVersion"], "2025-06-18",
+            "{response}"
+        );
+        assert_eq!(response["result"]["serverInfo"]["name"], "memlite");
         self.send(json!({
             "jsonrpc": "2.0",
             "method": "notifications/initialized"
         }));
+    }
+
+    fn initialize_with_capabilities(&mut self, capabilities: Value) {
+        self.begin_initialize(capabilities);
+        self.list_tools(json!({}));
+    }
+
+    fn list_tools(&mut self, params: Value) {
         let response = self.request(json!({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/list",
-            "params": {}
+            "params": params
         }));
         assert!(response.get("result").is_some(), "{response}");
     }
@@ -83,14 +104,7 @@ impl ServerProcess {
         let id = request["id"].clone();
         self.send(request);
         loop {
-            let line = self
-                .stdout
-                .recv_timeout(Duration::from_secs(15))
-                .unwrap_or_else(|error| {
-                    let log = fs::read_to_string(&self.log).unwrap_or_default();
-                    panic!("timed out waiting for MCP response {id}: {error}\n{log}")
-                });
-            let response: Value = serde_json::from_str(&line).unwrap();
+            let response = self.receive();
             assert!(
                 response.get("method").is_none(),
                 "unexpected server request: {response}"
@@ -99,6 +113,27 @@ impl ServerProcess {
                 return response;
             }
         }
+    }
+
+    fn assert_project(&self, expected: &Path) {
+        let log = fs::read_to_string(&self.log).unwrap();
+        assert!(
+            log.lines()
+                .any(|line| line.contains("connected to shared worker")
+                    && line.contains(expected.to_str().unwrap())),
+            "{log}"
+        );
+    }
+
+    fn receive(&self) -> Value {
+        let line = self
+            .stdout
+            .recv_timeout(Duration::from_secs(15))
+            .unwrap_or_else(|error| {
+                let log = fs::read_to_string(&self.log).unwrap_or_default();
+                panic!("failed to receive MCP message: {error}\n{log}")
+            });
+        serde_json::from_str(&line).unwrap()
     }
 
     fn send(&mut self, message: Value) {
@@ -110,15 +145,19 @@ impl ServerProcess {
 
     fn shutdown(&mut self) {
         self.stdin.take();
+        let status = self.wait_for_exit();
+        assert!(status.success(), "server exited with {status}");
+    }
+
+    fn wait_for_exit(&mut self) -> ExitStatus {
         for _ in 0..100 {
             if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
-                assert!(status.success(), "server exited with {status}");
                 self.child.take();
-                return;
+                return status;
             }
             thread::sleep(Duration::from_millis(50));
         }
-        panic!("server did not exit after stdin closed");
+        panic!("server did not exit; stdin open: {}", self.stdin.is_some());
     }
 
     fn kill(&mut self) {
@@ -145,6 +184,84 @@ fn explicit_project_does_not_request_roots() {
     let log = db_dir.path().join("explicit.log");
     let mut server = ServerProcess::start(project.path(), db_dir.path(), &log);
     server.initialize_with_capabilities(json!({"roots": {"listChanged": true}}));
+}
+
+#[test]
+fn legacy_client_selects_advertised_root() {
+    let project = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let log = db_dir.path().join("roots.log");
+    let mut server = ServerProcess::start_in(db_dir.path(), None, db_dir.path(), &log);
+    server.begin_initialize(json!({"roots": {}}));
+    let request = server.receive();
+    assert_eq!(request["method"], "roots/list", "{request}");
+    server.send(json!({
+        "jsonrpc": "2.0", "id": request["id"], "result": {
+            "roots": [{"uri": format!("file://{}", project.path().display())}]
+        }
+    }));
+    server.list_tools(json!({}));
+    server.assert_project(project.path());
+    server.shutdown();
+}
+
+#[test]
+fn modern_client_uses_explicit_project_or_cwd_without_roots() {
+    let cwd = tempfile::tempdir().unwrap();
+    let cwd_path = cwd.path().canonicalize().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {"roots": {}}
+    });
+    for explicit in [None, Some(project.path())] {
+        let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let log = db_dir.path().join("modern.log");
+        let mut server = ServerProcess::start_in(cwd.path(), explicit, db_dir.path(), &log);
+        if explicit.is_none() {
+            let response = server.request(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}
+            }));
+            assert!(
+                response["result"]["supportedVersions"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("2026-07-28")),
+                "{response}"
+            );
+            assert!(!db_dir.path().join("worker.sock").exists());
+        }
+        server.list_tools(json!({"_meta": meta}));
+        let response = server.request(json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"_meta": meta, "name": "memory_stats", "arguments": {}}
+        }));
+        assert!(
+            response["result"]["content"][0]["text"].is_string()
+                && response["result"]["isError"] != true,
+            "{response}"
+        );
+        server.assert_project(explicit.unwrap_or(&cwd_path));
+        server.shutdown();
+    }
+}
+
+#[test]
+fn rejected_project_exits_without_stdin_eof() {
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let log = db_dir.path().join("rejected.log");
+    let mut server = ServerProcess::start(Path::new("/"), db_dir.path(), &log);
+    server.begin_initialize(json!({}));
+    let message = server.receive();
+    assert_eq!(message["method"], "notifications/message", "{message}");
+    assert!(
+        message["params"]["data"]
+            .as_str()
+            .unwrap()
+            .contains("filesystem root"),
+        "{message}"
+    );
+    assert_eq!(server.wait_for_exit().code(), Some(1));
 }
 
 #[test]

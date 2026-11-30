@@ -18,8 +18,8 @@ pub(crate) const DEFAULT_EMBEDDING_MAX_BATCH_SIZE: usize = 128;
 #[derive(Args)]
 pub struct Config {
     /// Project path used as the shared database identity. Equivalent relative paths
-    /// resolve to an absolute form before hashing. Defaults to the first workspace root
-    /// reported by the MCP client, or CWD if none is available.
+    /// resolve to an absolute form before hashing. Defaults to the first usable
+    /// legacy MCP root, or the current working directory.
     #[arg(long = "project-path", env = "MEMLITE_PROJECT_PATH", global = true)]
     project_path: Option<String>,
 

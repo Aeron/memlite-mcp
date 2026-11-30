@@ -483,13 +483,13 @@ impl MemServer {
 
 #[tool_handler]
 impl ServerHandler for MemServer {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         server_info()
     }
 }
 
-pub(crate) fn server_info() -> ServerInfo {
-    ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+pub(crate) fn server_info() -> ServerConfig {
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
         .with_server_info(Implementation::new("memlite", env!("CARGO_PKG_VERSION")))
         .with_instructions(INSTRUCTIONS.to_string())
 }
@@ -502,12 +502,14 @@ fn tool_ok(value: serde_json::Value) -> Result<CallToolResult, McpError> {
 
 /// Wraps already-formatted successful tool text.
 fn tool_text(body: String) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::success(vec![Content::text(body)]))
+    Ok(CallToolResult::success(vec![ContentBlock::text(body)]))
 }
 
 /// Wraps a message as a tool-level error result (distinct from an MCP protocol error).
 fn tool_err(msg: impl std::fmt::Display) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::error(vec![Content::text(msg.to_string())]))
+    Ok(CallToolResult::error(vec![ContentBlock::text(
+        msg.to_string(),
+    )]))
 }
 
 /// Converts a relations map into a validated list of `(target_id, kind)` pairs.
@@ -589,7 +591,7 @@ mod tests {
     }
 
     fn result_text(result: &CallToolResult) -> &str {
-        let RawContent::Text(content) = &result.content[0].raw else {
+        let ContentBlock::Text(content) = &result.content[0] else {
             panic!("expected text tool content")
         };
         &content.text

@@ -93,12 +93,14 @@ snapshot.
 MemLite resolves the project path in this order:
 
 1. The explicit `--project-path` flag or `MEMLITE_PROJECT_PATH` variable.
-2. The first usable local `file://` MCP root under `serve`.
+2. The first usable local `file://` root in a legacy `serve` session that advertises `roots`.
 3. The current working directory.
 
-An explicit project path skips the MCP roots request. MemLite accepts
-localhost authorities and percent-encoded UTF-8 names. It skips remote
-hosts, other schemes, malformed escapes, and URI queries or fragments.
+MCP `2026-07-28` sessions and direct CLI calls use only the explicit project path
+or the current working directory. An explicit project path skips the legacy
+MCP roots request. MemLite accepts localhost authorities and percent-encoded
+UTF-8 names. It skips remote hosts, other schemes, malformed escapes, and URI
+queries or fragments.
 
 MemLite makes relative paths absolute before database hashing. It resolves
 parent segments such as `/..` before hashing and validation, through the
