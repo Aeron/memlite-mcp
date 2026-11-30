@@ -23,6 +23,18 @@ pub struct SearchParams {
     /// Maximum number of results to return. The default is 10 and the maximum is 100.
     #[schemars(description = "Result limit (default 10, max 100).", range(max = 100))]
     pub limit: Option<u32>,
+    /// Inclusive maximum cosine distance; smaller values mean closer matches.
+    #[schemars(
+        description = "Inclusive max cosine distance [0, 2]. Lower = closer. Omit for no cutoff.",
+        range(min = 0.0, max = 2.0)
+    )]
+    pub max_distance: Option<f64>,
+    /// Inclusive minimum confidence after time decay.
+    #[schemars(
+        description = "Inclusive min confidence after decay [0, 1]. Omit for no cutoff.",
+        range(min = 0.0, max = 1.0)
+    )]
+    pub min_confidence: Option<f64>,
     /// Whether to include full context and content instead of the summary.
     /// By default, results are compact and include the summary.
     #[schemars(

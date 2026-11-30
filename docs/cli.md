@@ -132,6 +132,8 @@ memlite tool search <query> [options]
 |---|---|---|
 | `query` | positional, required | Natural-language query |
 | `--limit` | flag | Maximum number of results |
+| `--max-distance` | flag | Maximum cosine distance, from 0 to 2 |
+| `--min-confidence` | flag | Minimum effective confidence after decay, from 0 to 1 |
 | `--include-content <BOOL>` | flag | Includes full context and content |
 | `--tag` | flag, repeatable | Tag required on every result |
 | `--memory-type` | flag | Required memory category |

@@ -47,7 +47,7 @@ Graph rows: identifiers + one-line selection signals, not full memories. Fetch c
 
 ### How `memory_search` ranks
 
-Cosine picks candidates; keyword overlap ranks; cosine breaks ties. Distances may be out of order. No cutoff; unrelated rows possible. Filters apply before candidate selection. Result missing? Drop filters, then rephrase. High similarity not proof of duplicate or truth.
+Cosine picks candidates; keyword overlap ranks; cosine breaks ties. Distances may be out of order. Metadata filters apply before candidate selection. Optional cutoffs before ranking: `max_distance: 0.4` requires distance <=0.4; `min_confidence: 0.8` requires confidence >=0.8 after decay. Result missing? Relax filters, then rephrase. High similarity not proof of duplicate or truth.
 
 ### Distance scores
 

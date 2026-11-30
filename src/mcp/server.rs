@@ -12,7 +12,7 @@ use super::params::{
     RevalidateParams, SearchParams, StoreParams, TraverseParams, UpdateParams,
 };
 use crate::{
-    db::{BatchInsertItem, FilterOptions, MemoryStore, UpdateOptions},
+    db::{BatchInsertItem, FilterOptions, MemoryStore, SearchCutoffs, UpdateOptions},
     embedding::EmbeddingService,
     output::{
         hubs_json, neighbors_json, path_json, render_compact_list_results, render_list_results,
@@ -146,7 +146,7 @@ impl MemServer {
     ///
     /// Skips embedding entirely when no DB file exists yet.
     #[tool(
-        description = "Search by meaning before investigation, debugging, or implementation. Cosine picks candidates; keyword overlap ranks; cosine breaks ties. No distance cutoff; distances may be out of order. Distance: <0.15 likely same concept; 0.15 to <0.40 related; 0.40-0.70 weak; >0.70 unrelated. `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use. Compact blocks with summary by default. `include_content=true`: full context and content, no summary."
+        description = "Search by meaning before investigation, debugging, or implementation. Cosine picks candidates; keyword overlap ranks; cosine breaks ties. Distances may be out of order. Pre-ranking cutoffs (optional): `max_distance`, `min_confidence`. Distance: <0.15 likely same concept; 0.15 to <0.40 related; 0.40-0.70 weak; >0.70 unrelated. `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use. Compact blocks with summary by default. `include_content=true`: full context and content, no summary."
     )]
     async fn memory_search(
         &self,
@@ -154,6 +154,13 @@ impl MemServer {
     ) -> Result<CallToolResult, McpError> {
         if p.query.trim().is_empty() {
             return tool_err("query must not be blank");
+        }
+        let cutoffs = SearchCutoffs {
+            max_distance: p.max_distance,
+            min_confidence: p.min_confidence,
+        };
+        if let Err(error) = cutoffs.validate() {
+            return tool_err(error);
         }
         let limit = p.limit.unwrap_or(10).min(100);
         let Some(store) = self.store_if_present().await? else {
@@ -180,6 +187,7 @@ impl MemServer {
                     refs_contain: p.refs_contain.as_deref(),
                 },
                 limit,
+                cutoffs,
             )
             .await
             .map_err(ServerError::StoreOp)?;
@@ -670,6 +678,26 @@ mod tests {
             .unwrap();
         assert_eq!(result.is_error, Some(true));
         assert_eq!(result_text(&result), "item 0: summary must not be blank");
+    }
+
+    #[tokio::test]
+    async fn memory_search_rejects_invalid_cutoffs() {
+        let server = test_server().await;
+        for (field, value, error) in [
+            ("max_distance", 2.1, "max_distance must be between 0 and 2"),
+            (
+                "min_confidence",
+                -0.1,
+                "min_confidence must be between 0 and 1",
+            ),
+        ] {
+            let mut args = serde_json::json!({"query": "rust"});
+            args[field] = value.into();
+            let params = serde_json::from_value(args).unwrap();
+            let result = server.memory_search(Parameters(params)).await.unwrap();
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(result_text(&result), error);
+        }
     }
 
     #[tokio::test]

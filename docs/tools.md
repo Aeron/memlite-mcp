@@ -61,15 +61,18 @@ Each item accepts the following fields.
 
 Search first selects candidates by cosine similarity, then reorders them by
 whole-word overlap between the query and memory content. Word overlap
-determines the final order; cosine distance breaks ties. Unfiltered queries
-use the DiskANN vector index. Filtered queries use an exact cosine scan so
-filters apply before candidate selection.
+determines the final order; cosine distance breaks ties. Without metadata
+filters, search uses the DiskANN vector index. With metadata filters, search
+uses an exact cosine scan so those filters apply before candidate selection.
 
 Lower `distance` values indicate closer cosine matches, but results need not
-follow distance order after word-overlap ranking. Search does not apply a
-distance cutoff. Results include rounded `distance` and
-`effective_confidence` values, RFC 3339 timestamps, folded relations, and an
-optional compact `freshness` warning.
+follow distance order after word-overlap ranking. Optional score cutoffs apply
+to unrounded values in the candidate pool before reranking and the final
+`limit`. The pool is up to `limit * 4` candidates (max 400). Search does not
+fetch extra candidates to replace those that fail the cutoffs.
+
+Results include rounded `distance` and `effective_confidence`, RFC 3339
+timestamps, folded relations, and an optional compact `freshness` warning.
 
 Each result includes its required summary by default. Pass
 `include_content: true` for full context and content. Full results omit the
@@ -79,6 +82,8 @@ summary.
 |---|---|---|
 | `query` | yes | Provide a natural-language query. |
 | `limit` | no | Return at most this many results. The default is 10; the maximum is 100. |
+| `max_distance` | no | Keep candidates at or below this cosine distance, from 0 to 2. Omit for no cutoff. |
+| `min_confidence` | no | Keep candidates with effective confidence at or above this value, from 0 to 1. Confidence is measured after decay. Omit for no cutoff. |
 | `include_content` | no | Include full context and content in each result. The default is false. |
 | `tags` | no | Return only memories that carry every given tag. |
 | `memory_type` | no | Return only memories of this type. |

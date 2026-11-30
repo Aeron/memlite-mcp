@@ -1,3 +1,5 @@
+use anyhow::{Result, bail};
+
 use crate::db::types::{
     MemoryAttrOutcome, MemoryAttrPhase, MemoryAttrPriority, MemoryAttrSeverity, MemoryAttrs,
     MemoryStatus, MemoryType,
@@ -68,6 +70,34 @@ pub struct UpdateOptions<'a> {
     pub relations: Option<&'a [(i64, String)]>,
     /// Replacement external reference pointers; replaces the full set when provided.
     pub refs: Option<&'a [String]>,
+}
+
+/// Optional score cutoffs for the cosine candidate pool.
+#[derive(Default)]
+pub struct SearchCutoffs {
+    /// Inclusive upper bound on cosine distance: 0 is closest, 2 is farthest.
+    pub max_distance: Option<f64>,
+    /// Inclusive lower bound on confidence after decay.
+    pub min_confidence: Option<f64>,
+}
+
+impl SearchCutoffs {
+    /// Rejects non-finite or out-of-range search cutoffs.
+    pub fn validate(&self) -> Result<()> {
+        if self
+            .max_distance
+            .is_some_and(|value| !(0.0..=2.0).contains(&value))
+        {
+            bail!("max_distance must be between 0 and 2");
+        }
+        if self
+            .min_confidence
+            .is_some_and(|value| !(0.0..=1.0).contains(&value))
+        {
+            bail!("min_confidence must be between 0 and 1");
+        }
+        Ok(())
+    }
 }
 
 /// Shared pre-filter options for search and list queries.

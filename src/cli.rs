@@ -8,8 +8,8 @@ use crate::{
     config::Config,
     db::{
         BatchInsertItem, FilterOptions, MemoryAttrOutcome, MemoryAttrPhase, MemoryAttrPriority,
-        MemoryAttrSeverity, MemoryAttrs, MemoryStatus, MemoryStore, MemoryType, TraverseDirection,
-        UpdateOptions,
+        MemoryAttrSeverity, MemoryAttrs, MemoryStatus, MemoryStore, MemoryType, SearchCutoffs,
+        TraverseDirection, UpdateOptions,
     },
     embedding::EmbeddingService,
     output::{
@@ -134,6 +134,14 @@ struct SearchArgs {
     /// Maximum number of results.
     #[arg(long)]
     limit: Option<u32>,
+
+    /// Maximum cosine distance in the range 0 to 2; lower is closer.
+    #[arg(long)]
+    max_distance: Option<f64>,
+
+    /// Minimum effective confidence after decay in the range 0 to 1.
+    #[arg(long)]
+    min_confidence: Option<f64>,
 
     /// Includes full context and content.
     #[arg(long, action = ArgAction::Set)]
@@ -478,6 +486,11 @@ async fn search(config: &Config, format: OutputFormat, args: SearchArgs) -> Resu
     if args.query.trim().is_empty() {
         bail!("query must not be blank");
     }
+    let cutoffs = SearchCutoffs {
+        max_distance: args.max_distance,
+        min_confidence: args.min_confidence,
+    };
+    cutoffs.validate()?;
     let include_content = args.include_content.unwrap_or(false);
     let Some(store) = open_store(config, false).await? else {
         return write_memories(format, Value::Array(Vec::new()), "memories: 0");
@@ -486,7 +499,13 @@ async fn search(config: &Config, format: OutputFormat, args: SearchArgs) -> Resu
     let embedding = embedding(config);
     let (query, vector) = embedding.embed_owned(args.query).await?;
     let results = store
-        .search(&query, &vector, filters, args.limit.unwrap_or(10).min(100))
+        .search(
+            &query,
+            &vector,
+            filters,
+            args.limit.unwrap_or(10).min(100),
+            cutoffs,
+        )
         .await?;
     let text = render_search_results(&results, include_content);
     write_memories(format, search_json(&results, include_content), &text)

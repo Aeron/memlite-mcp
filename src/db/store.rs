@@ -13,7 +13,7 @@ use super::helpers::{
 };
 #[cfg(test)]
 use super::options::InsertOptions;
-use super::options::{FilterOptions, UpdateOptions};
+use super::options::{FilterOptions, SearchCutoffs, UpdateOptions};
 use super::types::{
     BatchInsertItem, CompactMemory, GraphStats, HubEntry, Memory, NeighborInfo, Neighbors,
     PathStep, TraverseDirection, TraverseNode, TraverseResult,
@@ -242,18 +242,18 @@ impl MemoryStore {
         Ok(ids)
     }
 
-    /// Returns memories ordered by cosine distance to `query_embedding`.
+    /// Selects memories by cosine distance, then ranks them by word overlap.
     ///
-    /// Fetches up to `limit * 4` candidates from the database (capped at 400),
-    /// then re-ranks by word-overlap between `query_text` and each memory's content.
-    /// Unfiltered searches use the vector index; filtered searches retain exact
-    /// pre-filter semantics with a cosine scan. Returns the top `limit` results.
+    /// Fetches up to `limit * 4` candidates (capped at 400), using a cosine scan
+    /// with metadata filters and the vector index otherwise. Applies score cutoffs
+    /// to the candidates before ranking and returning the top `limit` results.
     pub async fn search(
         &self,
         query_text: &str,
         query_embedding: &[f32],
         filter: FilterOptions<'_>,
         limit: u32,
+        cutoffs: SearchCutoffs,
     ) -> Result<Vec<(Memory, f64)>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -300,11 +300,20 @@ impl MemoryStore {
             .query(&sql, libsql::params_from_iter(params))
             .await?;
 
+        // Applying score cutoffs before keyword ranking and truncation
         let mut results = Vec::new();
         while let Some(row) = rows.next().await? {
-            let memory = parse_memory_row(&row)?;
             let dist: f64 = row.get(14)?;
-            results.push((memory, dist));
+            if cutoffs.max_distance.is_some_and(|max| dist > max) {
+                break;
+            }
+            let memory = parse_memory_row(&row)?;
+            if cutoffs
+                .min_confidence
+                .is_none_or(|min| memory.effective_confidence() >= min)
+            {
+                results.push((memory, dist));
+            }
         }
 
         Ok(rerank_by_overlap(query_text, results, limit as usize))
@@ -1618,6 +1627,7 @@ mod tests {
                     ..Default::default()
                 },
                 10,
+                SearchCutoffs::default(),
             )
             .await
             .unwrap();
@@ -1633,6 +1643,7 @@ mod tests {
                     ..Default::default()
                 },
                 10,
+                SearchCutoffs::default(),
             )
             .await
             .unwrap();
@@ -1738,7 +1749,13 @@ mod tests {
             "new"
         );
         let results = store
-            .search("", &V2, FilterOptions::default(), 1)
+            .search(
+                "",
+                &V2,
+                FilterOptions::default(),
+                1,
+                SearchCutoffs::default(),
+            )
             .await
             .unwrap();
         assert_eq!(results[0].0.id, id);
@@ -1955,7 +1972,13 @@ mod tests {
         }
         assert!(store.tags().await.unwrap().is_empty());
         let results = store
-            .search("", &V1, FilterOptions::default(), 1)
+            .search(
+                "",
+                &V1,
+                FilterOptions::default(),
+                1,
+                SearchCutoffs::default(),
+            )
             .await
             .unwrap();
         assert_eq!(results[0].1, 0.0);
@@ -2069,7 +2092,13 @@ mod tests {
 
         // Empty query: no word-overlap re-ranking, pure cosine order preserved
         let results = store
-            .search("", &V1, FilterOptions::default(), 2)
+            .search(
+                "",
+                &V1,
+                FilterOptions::default(),
+                2,
+                SearchCutoffs::default(),
+            )
             .await
             .unwrap();
         assert_eq!(results.len(), 2);
@@ -2101,7 +2130,13 @@ mod tests {
         // Query vector identical to V1 (so cosine order would put the first item first),
         // but query text matches the second item
         let results = store
-            .search("rust programming", &V1, FilterOptions::default(), 2)
+            .search(
+                "rust programming",
+                &V1,
+                FilterOptions::default(),
+                2,
+                SearchCutoffs::default(),
+            )
             .await
             .unwrap();
         assert_eq!(results.len(), 2);
@@ -2109,6 +2144,72 @@ mod tests {
             results[0].0.id, id2,
             "word-overlap re-rank should put the matching item first"
         );
+    }
+
+    #[tokio::test]
+    async fn search_applies_cutoffs_before_result_limit() {
+        let (store, _tmp) = fresh().await;
+        let close = store
+            .insert(
+                "rust",
+                &V1,
+                InsertOptions {
+                    confidence: Some(0.8),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let decayed = store
+            .insert(
+                "rust programming",
+                &V1,
+                InsertOptions {
+                    decay_rate: Some(0.5),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let far = store
+            .insert("rust programming language", &V2, InsertOptions::default())
+            .await
+            .unwrap();
+        store
+            .write_conn
+            .lock()
+            .await
+            .execute(
+                "update memories set last_seen_at = ? where rowid = ?",
+                libsql::params![unix_secs() - 86400, decayed],
+            )
+            .await
+            .unwrap();
+
+        // Checking each cutoff alone and both inclusive boundaries together
+        for (max_distance, min_confidence, expected) in [
+            (None, None, &[far, decayed][..]),
+            (Some(0.0), None, &[decayed, close]),
+            (None, Some(0.8), &[far, close]),
+            (Some(0.0), Some(0.8), &[close]),
+            (Some(0.0), Some(1.0), &[]),
+        ] {
+            let results = store
+                .search(
+                    "rust programming language",
+                    &V1,
+                    FilterOptions::default(),
+                    2,
+                    SearchCutoffs {
+                        max_distance,
+                        min_confidence,
+                    },
+                )
+                .await
+                .unwrap();
+            let ids: Vec<_> = results.iter().map(|(memory, _)| memory.id).collect();
+            assert_eq!(ids, expected);
+        }
     }
 
     #[tokio::test]
