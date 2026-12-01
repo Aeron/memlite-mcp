@@ -462,13 +462,14 @@ fn write_block(output: &mut String, label: &str, value: &str) {
     }
 }
 
-fn round_to(value: f64, decimal_places: i32) -> f64 {
+/// Rounds a score to the given number of decimal places.
+pub(crate) fn round_to(value: f64, decimal_places: i32) -> f64 {
     let scale = 10_f64.powi(decimal_places);
     (value * scale).round() / scale
 }
 
 /// Formats a Unix timestamp as an RFC 3339 UTC timestamp.
-fn format_unix_timestamp(timestamp: i64) -> String {
+pub(crate) fn format_unix_timestamp(timestamp: i64) -> String {
     const SECONDS_PER_DAY: i64 = 86_400;
 
     // Splitting with Euclidean division to support dates before 1970

@@ -148,8 +148,8 @@ not retrieval-quality scores. The 100,000-memory case remains unmeasured.
 ## Result encoding
 
 Source: [toon_format.rs](../benches/toon_format.rs). The suite compares compact
-JSON and TOON encoding of seven fixed payloads, plus block text for mixed-prose
-search results. Payload construction happens before timing.
+JSON and TOON encoding of six fixed structured payloads. It also compares the
+production search and list block renderer with two TOON candidates.
 
 ### Running it
 
@@ -157,20 +157,74 @@ search results. Payload construction happens before timing.
 cargo bench --bench toon_format -- --noplot
 ```
 
-### Results
+### Structured payloads
 
-Encoding times below use microseconds, written as `us`.
+These are the November 3 reference results for TOON v3.0. Payload construction
+happens before timing. Encoding times use microseconds, written as `us`.
 
 | Payload | JSON bytes | TOON bytes | TOON/JSON size | JSON encoding, us | TOON encoding, us |
 |---|---:|---:|---:|---:|---:|
 | `store_100` | 301 | 301 | 1.000 | 0.65339 | 3.5363 |
-| `search_20_mixed_prose` | 11963 | 12418 | 1.038 | 9.4207 | 38.424 |
 | `hubs_20_uniform` | 1915 | 804 | 0.420 | 2.0742 | 17.369 |
 | `neighbors_20_uniform` | 2668 | 1926 | 0.722 | 2.2280 | 15.152 |
 | `traverse_20_uniform` | 3802 | 2309 | 0.607 | 3.5484 | 26.554 |
 | `path_10_uniform` | 1364 | 957 | 0.702 | 1.1918 | 7.7395 |
 | `tags_20` | 262 | 242 | 0.924 | 0.40064 | 2.3292 |
 
-Mixed-prose block output was 10898 bytes and took 16.920 us to encode. TOON was
-smaller than JSON for uniform graph payloads but larger for mixed prose. JSON
-encoding was faster in every case.
+TOON was smaller than compact JSON for uniform graph payloads. JSON encoding
+was faster in every case.
+
+### Search and list: block text versus TOON v4.1
+
+```sh
+cargo bench --locked --bench toon_format -- 'memory_encode/' --quick --noplot
+```
+
+The [memory fixtures](../benches/support/memory_formats.rs) cover compact and
+full output for default result counts (10 for search, 20 for list), plus one
+exact-record fetch. Mixed rows have optional attributes, tags, relations,
+references, context, and decay. Uniform rows have the same nested attributes
+and no array-valued fields. Both profiles use short prose, multiline Markdown,
+code, and Unicode. They are synthetic workloads, not a sample of a live database.
+
+`toon_projected` preserves the block renderer's fields, RFC 3339 dates, and
+score precision while keeping metadata structured. `toon_cli` encodes the
+existing CLI JSON projection with the normal TOON compactor; it retains epoch
+dates, unrounded scores, and additional confidence fields. `json_projected`
+encodes the same values as `toon_projected` for reference. TOON round-trip
+checks, UTF-8 byte counts, and both `o200k_base` and `cl100k_base` token counts
+run outside the timed section. Timings include projection and encoding, not
+database, embedding, or transport costs. Sizes cover tool text only, not the
+JSON-RPC envelope or model-specific wrappers.
+
+Results from December 1, 2026, on Apple M1 Max, macOS 27.2, and Rust 1.100.1.
+The v3.0 control used `serde_toon_format` 0.1.2 alongside 0.2.0 (v4.1) on the
+same projected values. Token counts below use `o200k_base`.
+
+| Case | Block bytes | v4.1 bytes | Block tokens | v3.0 tokens | v4.1 tokens | v4.1 vs. block |
+|---|---:|---:|---:|---:|---:|---:|
+| Mixed compact search (10) | 2,462 | 3,199 | 847 | 1,105 | 1,105 | +30.5% |
+| Mixed full search (10) | 4,405 | 5,127 | 1,291 | 1,547 | 1,547 | +19.8% |
+| Mixed compact list (20) | 4,892 | 6,358 | 1,701 | 2,184 | 2,184 | +28.4% |
+| Mixed full list (20) | 9,123 | 10,555 | 2,678 | 3,158 | 3,158 | +17.9% |
+| Mixed exact fetch (1) | 661 | 732 | 176 | 201 | 201 | +14.2% |
+| Uniform compact search (10) | 2,146 | 1,455 | 737 | 971 | 605 | -17.9% |
+| Uniform full search (10) | 3,795 | 3,080 | 1,118 | 1,348 | 974 | -12.9% |
+| Uniform compact list (20) | 3,999 | 2,685 | 1,365 | 1,772 | 1,091 | -20.1% |
+| Uniform full list (20) | 7,544 | 6,175 | 2,195 | 2,592 | 1,896 | -13.6% |
+
+`cl100k_base` agreed on the winner in every case. V4.1 folded uniform nested
+attributes into a table, saving 27% to 38% of tokens versus v3.0. Mixed rows
+still encoded as lists with repeated keys and escaped multiline strings;
+counts matched v3.0. Direct CLI TOON also lost in all five mixed cases, using
+17% to 39% more `o200k_base` tokens than block text.
+
+For mixed batches, block text took 8 to 19 us, compared with 35 to 73 us for
+projected TOON and 30 to 60 us for direct CLI TOON. These are quick-run estimates
+for these implementations, not isolated encoder timings.
+
+Keeping block text for general search and list results. TOON v4.1 pays off
+where the tool can guarantee uniform rows with scalar fields or uniform nested
+objects. Optional metadata and array-valued fields prevent that guarantee for
+search and list. This benchmark measures size and rendering cost, not model
+comprehension.
