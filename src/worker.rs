@@ -22,7 +22,7 @@ use tokio::{
 
 use crate::{
     config::{Config, DEFAULT_EMBEDDING_MAX_BATCH_SIZE, EmbeddingModel},
-    db::MemoryStore,
+    db::{MemoryStore, store::database_file_exists},
     embedding::EmbeddingService,
     mcp::server::MemServer,
 };
@@ -111,7 +111,7 @@ impl ProjectHandle {
         if let Some(store) = self.store.get() {
             return Ok(Some(store));
         }
-        if !self.spec.db_path.exists() {
+        if !database_file_exists(&self.spec.db_path)? {
             return Ok(None);
         }
         Ok(Some(self.open_store().await?))

@@ -97,6 +97,9 @@ impl MemServer {
             parsed_relations.push(rels);
         }
 
+        // Validating existing storage before loading the embedding model
+        let store = self.store_if_present().await?;
+
         // Moving content through inference to avoid cloning every stored string
         let contents = p
             .items
@@ -133,7 +136,10 @@ impl MemServer {
             )
             .collect();
 
-        let store = self.open_store().await?;
+        let store = match store {
+            Some(store) => store,
+            None => self.open_store().await?,
+        };
         let ids = store
             .insert_batch(batch_items)
             .await

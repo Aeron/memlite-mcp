@@ -2,7 +2,7 @@ use std::{
     fs::OpenOptions, io::ErrorKind, os::unix::fs::OpenOptionsExt, path::Path, time::Duration,
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use libsql::{Builder, Connection, Database, OpenFlags, Value};
 use tokio::sync::Mutex;
 
@@ -22,16 +22,18 @@ use super::types::{
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 const VECTOR_INDEX_NAME: &str = "memories_embedding_idx";
 
-/// Rejects symlinks and non-regular files without following or changing their targets.
-fn check_database_file(path: &Path) -> Result<()> {
+/// Checks for a regular database file without following symlinks.
+pub(crate) fn database_file_exists(path: &Path) -> Result<bool> {
     match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(metadata) if metadata.is_file() => Ok(true),
         Ok(_) => Err(anyhow!(
             "refusing database path {}: expected a regular file, not a symlink or special file",
             path.display()
         )),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => {
+            Err(error).with_context(|| format!("checking database path {}", path.display()))
+        }
     }
 }
 
@@ -78,7 +80,7 @@ impl MemoryStore {
         for suffix in ["-wal", "-shm", "-journal"] {
             let mut sidecar = path.as_os_str().to_os_string();
             sidecar.push(suffix);
-            check_database_file(Path::new(&sidecar))?;
+            database_file_exists(Path::new(&sidecar))?;
         }
 
         // Reserving new files privately so SQLite journals inherit owner-only access
@@ -89,7 +91,9 @@ impl MemoryStore {
             .open(path)
         {
             Ok(_) => (),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => check_database_file(path)?,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                database_file_exists(path)?;
+            }
             Err(error) => return Err(error.into()),
         }
         let db = Builder::new_local(path)

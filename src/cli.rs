@@ -9,7 +9,7 @@ use crate::{
     db::{
         BatchInsertItem, FilterOptions, MemoryAttrOutcome, MemoryAttrPhase, MemoryAttrPriority,
         MemoryAttrSeverity, MemoryAttrs, MemoryStatus, MemoryStore, MemoryType, SearchCutoffs,
-        TraverseDirection, UpdateOptions,
+        TraverseDirection, UpdateOptions, store::database_file_exists,
     },
     embedding::EmbeddingService,
     output::{
@@ -749,7 +749,7 @@ async fn stats(config: &Config, format: OutputFormat) -> Result<()> {
 async fn open_store(config: &Config, create: bool) -> Result<Option<MemoryStore>> {
     let project_path = config.resolve_project_path(&[])?;
     let db_path = config.db_path_for(&project_path);
-    if !create && !db_path.exists() {
+    if !create && !database_file_exists(&db_path)? {
         return Ok(None);
     }
     let model = config.embedding_model;

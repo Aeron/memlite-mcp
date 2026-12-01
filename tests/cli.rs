@@ -1,4 +1,6 @@
-use std::{path::Path, process::Command};
+use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
+
+use sha2::{Digest, Sha256};
 
 fn run_stats(project: &Path, db_dir: &Path, log_file: Option<&Path>) -> std::process::Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_memlite"));
@@ -50,6 +52,32 @@ fn tool_json_output_omits_logs() {
     );
     assert!(output.stderr.is_empty());
     serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+}
+
+#[test]
+fn tool_stats_rejects_dangling_database_symlink_and_failed_lookup() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("fixture");
+    fs::create_dir(&project).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let digest = Sha256::digest(project.to_str().unwrap().as_bytes());
+    let hash = u64::from_be_bytes(digest[..8].try_into().unwrap());
+    let db_path = db_dir.path().join(format!("fixture-{hash:016x}.db"));
+    let target = db_dir.path().join("missing.db");
+    symlink(&target, &db_path).unwrap();
+
+    let output = run_stats(&project, db_dir.path(), None);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("expected a regular file"), "{error}");
+    assert_eq!(fs::read_link(&db_path).unwrap(), target);
+    assert!(!target.exists());
+
+    fs::File::create(&target).unwrap();
+    let output = run_stats(&project, &target, None);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("checking database path"), "{error}");
 }
 
 #[test]

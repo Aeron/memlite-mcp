@@ -1,6 +1,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver},
@@ -108,6 +109,13 @@ impl ServerProcess {
         }));
         assert!(response.get("result").is_some(), "{response}");
         response
+    }
+
+    fn call_tool(&mut self, meta: &Value, name: &str, arguments: Value) -> Value {
+        self.request(json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"_meta": meta, "name": name, "arguments": arguments}
+        }))
     }
 
     fn request(&mut self, request: Value) -> Value {
@@ -360,17 +368,116 @@ fn mcp_publishes_tool_descriptions_and_schema_docs() {
     server.shutdown();
 }
 
+fn fixture_db_path(project: &Path, db_dir: &Path) -> PathBuf {
+    let digest = Sha256::digest(project.to_str().unwrap().as_bytes());
+    let hash = u64::from_be_bytes(digest[..8].try_into().unwrap());
+    db_dir.join(format!("fixture-{hash:016x}.db"))
+}
+
+#[test]
+fn stdio_store_defers_creation_and_rejects_model_mismatch_before_inference() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("fixture");
+    fs::create_dir(&project).unwrap();
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let db_path = fixture_db_path(&project, db_dir.path());
+    let log = db_dir.path().join("store.log");
+    let mut command = ServerProcess::command(db_dir.path(), Some(&project));
+    command
+        .args(["--embedding-model", "bge-m3", "--embedding-cache-dir"])
+        .arg(root.path().join("cache"))
+        .env_remove("HF_HOME")
+        .env("HF_ENDPOINT", "invalid://memlite-test")
+        .env("RUST_LOG", "info");
+    let mut server = ServerProcess::spawn(command, db_dir.path(), &log);
+    server.initialize();
+    let call_store =
+        |server: &mut ServerProcess| {
+            server.call_tool(&json!({}), "memory_store", json!({"items": [{
+            "content": "fixture content", "summary": "fixture summary", "memory_type": "project"
+        }]}))
+        };
+    let response = call_store(&mut server);
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("embedding failed"),
+        "{response}"
+    );
+    assert!(!db_path.try_exists().unwrap());
+
+    // Initializing the same project with the default model without running inference
+    fs::File::create(&db_path).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_memlite"))
+        .args([
+            "tool",
+            "stats",
+            "--embedding-model",
+            "bge-small-en-v1.5",
+            "--project-path",
+        ])
+        .arg(&project)
+        .arg("--db-dir")
+        .arg(db_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response = call_store(&mut server);
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("embedding model mismatch"),
+        "{response}"
+    );
+    assert_eq!(
+        fs::read_to_string(log)
+            .unwrap()
+            .matches("loading embedding model")
+            .count(),
+        1
+    );
+    server.shutdown();
+}
+
+#[test]
+fn stdio_stats_rejects_dangling_database_symlink() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("fixture");
+    fs::create_dir(&project).unwrap();
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let db_path = fixture_db_path(&project, db_dir.path());
+    let target = db_dir.path().join("missing.db");
+    symlink(&target, &db_path).unwrap();
+    let log = db_dir.path().join("dangling.log");
+    let mut server = ServerProcess::start(&project, db_dir.path(), &log);
+    server.initialize();
+    let response = server.call_tool(&json!({}), "memory_stats", json!({}));
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("expected a regular file"),
+        "{response}"
+    );
+    assert_eq!(fs::read_link(&db_path).unwrap(), target);
+    assert!(!target.exists());
+    server.shutdown();
+}
+
 #[tokio::test]
 async fn stdio_rejects_unknown_arguments_without_changing_attrs() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().canonicalize().unwrap().join("fixture");
     fs::create_dir(&project).unwrap();
-    let digest = Sha256::digest(project.to_str().unwrap().as_bytes());
-    let hash = u64::from_be_bytes(digest[..8].try_into().unwrap());
-
     for modern in [false, true] {
         let db_dir = tempfile::tempdir_in("/tmp").unwrap();
-        let db_path = db_dir.path().join(format!("fixture-{hash:016x}.db"));
+        let db_path = fixture_db_path(&project, db_dir.path());
         let log = db_dir.path().join("validation.log");
         let mut server = ServerProcess::start(&project, db_dir.path(), &log);
         if !modern {
@@ -384,12 +491,7 @@ async fn stdio_rejects_unknown_arguments_without_changing_attrs() {
         } else {
             json!({})
         };
-        let mut call = |name: &str, arguments: Value| {
-            server.request(json!({
-                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                "params": {"_meta": meta, "name": name, "arguments": arguments}
-            }))
-        };
+        let mut call = |name: &str, arguments: Value| server.call_tool(&meta, name, arguments);
 
         // Initializing the schema and seeding old metadata without model inference
         fs::File::create(&db_path).unwrap();
