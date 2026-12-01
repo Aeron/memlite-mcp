@@ -60,3 +60,14 @@ just bench --bench toon_format -- --noplot
 `just check` checks formatting, runs Clippy on all targets, and runs tests.
 Build, install, lint, test, and benchmark recipes forward extra arguments to
 Cargo. `just run` forwards them to MemLite.
+
+## Releases
+
+Push a bare numeric tag matching `Cargo.toml`. The Release workflow publishes
+only after all three platform archives pass smoke and digest checks. Do not
+publish its draft by hand.
+
+Use **Re-run failed jobs** to retry a failure. If staged artifacts have expired,
+rerun all jobs or dispatch the workflow on the tag (for example,
+`gh workflow run release.yml --ref 1.2.3`). Retries leave public GitHub releases
+unchanged and skip crates.io versions already published.

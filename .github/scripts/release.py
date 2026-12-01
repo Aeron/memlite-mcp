@@ -1,8 +1,172 @@
 import argparse
+import json
+import os
+import re
+import subprocess
 import tomllib
+from hashlib import file_digest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+TARGETS = (
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+)
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def stage_archive(tag, target):
+    archive = Path("dist", f"memlite-{target}.tar.gz")
+    archive.parent.mkdir(exist_ok=True)
+    subprocess.run(
+        ["tar", "-czf", archive, "-C", f"target/{target}/release", "memlite"],
+        env={**os.environ, "COPYFILE_DISABLE": "1"},
+        check=True,
+    )
+
+    # Checking the extracted executable rather than the build output
+    with TemporaryDirectory() as directory:
+        subprocess.run(["tar", "-xzf", archive, "-C", directory], check=True)
+        binary = Path(directory, "memlite")
+        version = subprocess.check_output([binary, "--version"], timeout=30)
+        if version != f"memlite {tag}\n".encode():
+            raise ValueError(f"Expected memlite {tag}, got {version!r}")
+        stats = json.loads(
+            subprocess.check_output(
+                [
+                    binary,
+                    "--project-path",
+                    directory,
+                    "--db-dir",
+                    Path(directory, "db"),
+                    "tool",
+                    "--format",
+                    "json",
+                    "stats",
+                ],
+                timeout=30,
+            )
+        )
+        if stats.get("total_memories") != 0 or stats.get("total_relations") != 0:
+            raise ValueError(f"Unexpected stats from {archive.name}: {stats!r}")
+
+    Path(f"{archive}.sha256").write_text(sha256(archive) + "\n")
+
+
+def gh(*args):
+    return subprocess.check_output(["gh", *args])
+
+
+def gh_api(endpoint, *args):
+    return json.loads(gh("api", endpoint, *args))
+
+
+def find_release(endpoint, tag):
+    pages = gh_api(endpoint, "--paginate", "--slurp")
+    matches = [item for page in pages for item in page if item["tag_name"] == tag]
+    if len(matches) > 1:
+        raise ValueError(f"More than one release for {tag}")
+    return next(iter(matches), None)
+
+
+def verify_tag(repo, tag):
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if gh_api(f"{repo}/commits/refs/tags/{tag}")["sha"] != head:
+        raise ValueError(f"Tag {tag} no longer points to the checked-out commit")
+
+
+def draft_assets(endpoint, tag):
+    current = gh_api(endpoint)
+    if current["draft"] is not True or current["tag_name"] != tag:
+        raise ValueError(f"Release {tag} is no longer the expected draft")
+    return {asset["name"]: asset for asset in current["assets"]}
+
+
+def asset_digest(asset):
+    return asset.get("digest") if asset["state"] == "uploaded" else None
+
+
+def promote_release(tag, directory):
+    # Verifying the complete staged set before any release writes
+    expected = {}
+    for target in TARGETS:
+        name = f"memlite-{target}.tar.gz"
+        archive = directory / f"memlite-{target}" / name
+        digest = sha256(archive)
+        if Path(f"{archive}.sha256").read_text() != digest + "\n":
+            raise ValueError(f"Staged SHA-256 mismatch for {name}")
+        expected[archive] = f"sha256:{digest}"
+
+    repo = os.environ["GITHUB_REPOSITORY"]
+    repo_path = f"repos/{repo}"
+    releases = f"{repo_path}/releases"
+    current = find_release(releases, tag)
+    if current and current["draft"] is False:
+        print(f"Release {tag} is already public; leaving it unchanged.")
+        return
+
+    verify_tag(repo_path, tag)
+    if current is None:
+        gh(
+            "release",
+            "create",
+            tag,
+            "--repo",
+            repo,
+            "--verify-tag",
+            "--draft",
+            "--title",
+            tag,
+            "--generate-notes",
+        )
+        current = find_release(releases, tag)
+        if current is None:
+            raise ValueError(f"Draft for {tag} not found after creation")
+
+    # Binding asset writes to this draft's identifier rather than resolving the tag again
+    endpoint = f"{releases}/{current['id']}"
+    assets = draft_assets(endpoint, tag)
+    expected_digests = {archive.name: digest for archive, digest in expected.items()}
+    if assets.keys() - expected_digests.keys():
+        raise ValueError(f"Draft {tag} contains unexpected assets")
+    for archive, digest in expected.items():
+        asset = assets.get(archive.name)
+        if asset and asset_digest(asset) == digest:
+            continue
+        draft_assets(endpoint, tag)
+        if asset:
+            gh("api", f"{releases}/assets/{asset['id']}", "--method", "DELETE")
+        gh(
+            "api",
+            f"https://uploads.github.com/{endpoint}/assets",
+            "--method",
+            "POST",
+            "-H",
+            "Content-Type: application/gzip",
+            "--input",
+            str(archive),
+            "-f",
+            f"name={archive.name}",
+        )
+
+    # Checking GitHub's digests on the draft immediately before promotion
+    verify_tag(repo_path, tag)
+    assets = draft_assets(endpoint, tag)
+    if {
+        name: asset_digest(asset) for name, asset in assets.items()
+    } != expected_digests:
+        raise ValueError(f"Draft {tag} assets do not match the staged SHA-256 digests")
+    result = gh_api(endpoint, "--method", "PATCH", "-F", "draft=false")
+    if result["draft"] is not False:
+        raise ValueError(f"Release {tag} was not published")
+    print(f"Published release {tag} with {len(assets)} verified assets.")
 
 
 def is_published(crate, version):
@@ -22,10 +186,15 @@ def is_published(crate, version):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("tag")
-    parser.add_argument("--check-published", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-published", action="store_true")
+    mode.add_argument("--stage", choices=TARGETS)
+    mode.add_argument("--promote", type=Path)
     args = parser.parse_args()
 
     # Validating the tag against the checked-out package
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.tag):
+        parser.error(f"tag {args.tag!r} is not a bare numeric version")
     package = tomllib.loads(Path("Cargo.toml").read_text())["package"]
     version = package["version"]
     if args.tag != version:
@@ -36,6 +205,14 @@ def main():
     if args.check_published:
         published = is_published(package["name"], version)
         print(f"published={str(published).lower()}")
+
+    try:
+        if args.stage:
+            stage_archive(version, args.stage)
+        elif args.promote:
+            promote_release(version, args.promote)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"{error}\n")
 
 
 if __name__ == "__main__":
