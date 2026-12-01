@@ -458,6 +458,14 @@ fn proxies_share_worker_and_promote_after_worker_exit() {
     first.initialize();
     let mut second = ServerProcess::start(project_b.path(), db_dir.path(), &log_b);
     second.initialize();
+    let stats = second.request(json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "memory_stats", "arguments": {}}
+    }));
+    assert!(
+        stats["result"]["content"][0]["text"].is_string() && stats["result"]["isError"] != true,
+        "{stats}"
+    );
 
     let first_log = fs::read_to_string(&log_a).unwrap();
     let second_log = fs::read_to_string(&log_b).unwrap();

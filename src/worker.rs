@@ -27,7 +27,9 @@ use crate::{
     mcp::server::MemServer,
 };
 
-const WORKER_PROTOCOL: u32 = 2;
+// Bumping when tool schemas or behavior cannot be served safely by an older worker
+const WORKER_PROTOCOL: u32 = 3;
+const RESTART_PEERS: &str = "; restart all MemLite peers with the same version";
 const MAX_HANDSHAKE_BYTES: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -414,7 +416,11 @@ impl Remote {
         )
         .await?;
         let response: HandshakeResponse = read_frame(&mut stream).await?;
-        if let Some(error) = response.error {
+        if let Some(mut error) = response.error {
+            // Adding guidance missing from older workers' mismatch responses
+            if error.starts_with("protocol mismatch:") && !error.ends_with(RESTART_PEERS) {
+                error.push_str(RESTART_PEERS);
+            }
             return Ok(ConnectAttempt::Rejected(error));
         }
         Ok(ConnectAttempt::Connected(().serve(stream).await?))
@@ -477,7 +483,7 @@ async fn serve_connection(mut stream: UnixStream, registry: Arc<Registry>) -> Re
             &mut stream,
             &HandshakeResponse {
                 error: Some(format!(
-                    "protocol mismatch: worker {WORKER_PROTOCOL}, client {}",
+                    "protocol mismatch: worker {WORKER_PROTOCOL}, client {}{RESTART_PEERS}",
                     handshake.protocol
                 )),
             },
@@ -685,31 +691,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn previous_protocol_without_batch_field_gets_mismatch_response() {
+    async fn previous_protocol_gets_restart_error_before_mcp() {
         let project = tempdir().unwrap();
         let db_dir = tempdir().unwrap();
-        let mut request = serde_json::to_value(Handshake {
-            protocol: WORKER_PROTOCOL - 1,
+        let request = Handshake {
+            protocol: 2,
             project: spec(project.path(), db_dir.path()),
-        })
-        .unwrap();
-        request["project"]
-            .as_object_mut()
-            .unwrap()
-            .remove("embedding_max_batch_size");
+        };
         let (mut client, server) = UnixStream::pair().unwrap();
         let registry = Arc::new(Registry::default());
         let serving = tokio::spawn(serve_connection(server, registry));
 
         write_frame(&mut client, &request).await.unwrap();
         let response: HandshakeResponse = read_frame(&mut client).await.unwrap();
-        let expected = format!(
-            "protocol mismatch: worker {WORKER_PROTOCOL}, client {}",
-            WORKER_PROTOCOL - 1
-        );
+        let expected =
+            format!("protocol mismatch: worker {WORKER_PROTOCOL}, client 2{RESTART_PEERS}");
 
         assert_eq!(response.error.as_deref(), Some(expected.as_str()));
         serving.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn current_client_reports_restart_when_old_worker_rejects_handshake() {
+        let project = tempdir().unwrap();
+        let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let paths = WorkerPaths::new(db_dir.path().to_path_buf());
+        let listener = UnixListener::bind(&paths.socket).unwrap();
+        let old_worker = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: Handshake = read_frame(&mut stream).await.unwrap();
+            assert_eq!(request.protocol, WORKER_PROTOCOL);
+            write_frame(
+                &mut stream,
+                &HandshakeResponse {
+                    error: Some(format!(
+                        "protocol mismatch: worker 2, client {}",
+                        request.protocol
+                    )),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+        });
+
+        let error = Remote::connect(paths.dir, spec(project.path(), db_dir.path()))
+            .await
+            .err()
+            .expect("incompatible worker accepted");
+        assert!(error.to_string().contains(RESTART_PEERS), "{error:#}");
+        old_worker.await.unwrap();
     }
 
     #[tokio::test]
@@ -725,7 +756,7 @@ mod tests {
         write_frame(&mut client, &request).await.unwrap();
         let response: HandshakeResponse = read_frame(&mut client).await.unwrap();
         let expected = format!(
-            "protocol mismatch: worker {WORKER_PROTOCOL}, client {}",
+            "protocol mismatch: worker {WORKER_PROTOCOL}, client {}{RESTART_PEERS}",
             WORKER_PROTOCOL + 1
         );
 
