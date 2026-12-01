@@ -404,6 +404,7 @@ pub enum MemoryAttrPhase {
 /// reversibility for decisions, and phase for plans.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
+#[schemars(deny_unknown_fields)]
 #[schemars(
     description = "Typed metadata. All fields optional; omit unused fields.\n\n\
         Suggested fields by type:\n\

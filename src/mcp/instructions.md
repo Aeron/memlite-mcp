@@ -132,7 +132,7 @@ Typed extra fields; JSON object. All optional; omit to exclude. Pass `{}` to cle
 | `reversible` | `true`/`false` | decision |
 | `phase` | `draft`/`approved`/`active`/`completed` | plan |
 
-Keep resolved memories; set `attrs: {"status": "resolved"}`. Search/list `status` + `severity`: e.g., open critical issues.
+Keep resolved memories. Read `attrs`; change `status`, keep other fields. High-severity issue: `attrs: {"status": "resolved", "severity": "high"}`. Search/list `status` + `severity`: e.g., open critical issues.
 
 ### `refs`
 

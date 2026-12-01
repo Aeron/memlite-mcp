@@ -9,6 +9,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 struct ServerProcess {
     child: Option<Child>,
@@ -282,6 +283,9 @@ fn mcp_publishes_tool_descriptions_and_schema_docs() {
     );
     assert_eq!(store["properties"]["items"]["minItems"], 1);
     assert_eq!(store["properties"]["items"]["maxItems"], 100);
+    assert_eq!(schema_for("memory_list")["additionalProperties"], false);
+    assert_eq!(store["$defs"]["StoreItem"]["additionalProperties"], false);
+    assert_eq!(store["$defs"]["MemoryAttrs"]["additionalProperties"], false);
     assert_eq!(
         store["$defs"]["MemoryAttrs"]["properties"]["reversible"]["description"],
         "Reversibility for `decision` records."
@@ -303,6 +307,101 @@ fn mcp_publishes_tool_descriptions_and_schema_docs() {
         "{schema}"
     );
     server.shutdown();
+}
+
+#[tokio::test]
+async fn stdio_rejects_unknown_arguments_without_changing_attrs() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("fixture");
+    fs::create_dir(&project).unwrap();
+    let digest = Sha256::digest(project.to_str().unwrap().as_bytes());
+    let hash = u64::from_be_bytes(digest[..8].try_into().unwrap());
+
+    for modern in [false, true] {
+        let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let db_path = db_dir.path().join(format!("fixture-{hash:016x}.db"));
+        let log = db_dir.path().join("validation.log");
+        let mut server = ServerProcess::start(&project, db_dir.path(), &log);
+        if !modern {
+            server.initialize();
+        }
+        let meta = if modern {
+            json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}
+            })
+        } else {
+            json!({})
+        };
+        let mut call = |name: &str, arguments: Value| {
+            server.request(json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"_meta": meta, "name": name, "arguments": arguments}
+            }))
+        };
+
+        // Initializing the schema and seeding old metadata without model inference
+        fs::File::create(&db_path).unwrap();
+        let stats = call("memory_stats", json!({}));
+        assert!(stats["result"]["content"][0]["text"].is_string(), "{stats}");
+        let db = libsql::Builder::new_local(&db_path).build().await.unwrap();
+        db.connect()
+            .unwrap()
+            .execute(
+                "insert into memories (content, summary, created_at, updated_at, type, attrs)
+                 values ('fixture content', 'fixture summary', 1, 1, 'issue', ?)",
+                [r#"{"status":"open","severity":"high","priority":"urgent","legacy":true}"#],
+            )
+            .await
+            .unwrap();
+
+        let list = json!({"ids": [1]});
+        let before = call("memory_list", list.clone());
+        let text = before["result"]["content"][0]["text"].as_str().unwrap();
+        for attr in ["status=open", "severity=high", "priority=urgent"] {
+            assert!(text.contains(attr), "{before}");
+        }
+        for (tool, input, key) in [
+            ("memory_list", json!({"id": 1}), "id"),
+            (
+                "memory_update",
+                json!({"id": 1, "attrs": {"stauts": "resolved"}}),
+                "stauts",
+            ),
+            (
+                "memory_store",
+                json!({"items": [{"content": "", "summary": "fixture", "memory_type": "issue", "tagz": []}]}),
+                "tagz",
+            ),
+            (
+                "memory_store",
+                json!({"items": [{"content": "", "summary": "fixture", "memory_type": "issue", "attrs": {"stauts": "open"}}]}),
+                "stauts",
+            ),
+        ] {
+            let response = call(tool, input);
+            assert_eq!(response["result"]["isError"], true, "{response}");
+            assert!(
+                response["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("unknown field `{key}`")),
+                "{response}"
+            );
+        }
+        assert_eq!(call("memory_list", list.clone()), before);
+
+        let cleared = call("memory_update", json!({"id": 1, "attrs": {}}));
+        assert!(
+            cleared["result"]["content"][0]["text"].is_string()
+                && cleared["result"]["isError"] != true,
+            "{cleared}"
+        );
+        let after = call("memory_list", list);
+        let text = after["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("attrs:"), "{after}");
+        server.shutdown();
+    }
 }
 
 #[test]

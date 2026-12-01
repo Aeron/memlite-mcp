@@ -1,5 +1,6 @@
 use rmcp::schemars;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error};
+use serde_json::{Map, Value};
 
 use crate::db::{
     MemoryAttrOutcome, MemoryAttrPhase, MemoryAttrPriority, MemoryAttrSeverity, MemoryAttrs,
@@ -15,7 +16,31 @@ const MEMORY_TYPE_GUIDANCE: &str = "Classify content, not activity or source.\n\
     Project-local assessments, defects, choices, actions, roadmaps: specific type, not `project`.\n\
     Uncertain facts: adjust `confidence`. Completion does not change type.";
 
+fn deserialize_attrs<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<MemoryAttrs>, D::Error> {
+    let Some(attrs) = Option::<Map<String, Value>>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    // Keeping stored metadata permissive while rejecting unknown request keys
+    const FIELDS: &[&str] = &[
+        "status",
+        "severity",
+        "priority",
+        "outcome",
+        "reversible",
+        "phase",
+    ];
+    if let Some(field) = attrs.keys().find(|field| !FIELDS.contains(&field.as_str())) {
+        return Err(D::Error::unknown_field(field, FIELDS));
+    }
+    serde_json::from_value(Value::Object(attrs))
+        .map(Some)
+        .map_err(D::Error::custom)
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SearchParams {
     /// Natural-language query used to find semantically related memories.
     #[schemars(description = "Natural-language query.", length(min = 1))]
@@ -72,6 +97,7 @@ pub struct SearchParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListParams {
     /// Maximum number of results per page, capped at 100.
     /// The default is 20, or the number of identifiers supplied in `ids`.
@@ -127,6 +153,7 @@ pub struct ListParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StoreItem {
     /// Full memory text. This is the only field used to generate the embedding.
     #[schemars(description = "Full text to embed and store.", length(min = 1))]
@@ -176,6 +203,7 @@ pub struct StoreItem {
     )]
     pub decay_rate: Option<f64>,
     /// Optional metadata appropriate to the memory type. See [`MemoryAttrs`] for the fields.
+    #[serde(default, deserialize_with = "deserialize_attrs")]
     #[schemars(
         description = "Typed metadata: `status` for tasks, findings, issues; `severity` for findings, issues;\n\
             `priority` for tasks; `outcome` and `reversible` for decisions; `phase` for plans."
@@ -202,6 +230,7 @@ pub struct StoreItem {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StoreParams {
     /// Batch of 1 to 100 memories to store in a single transaction.
     #[schemars(
@@ -212,9 +241,11 @@ pub struct StoreParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EmptyParams {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DeleteParams {
     /// Numeric identifier of the memory to delete, as returned by `memory_store` or `memory_list`.
     #[schemars(
@@ -224,6 +255,7 @@ pub struct DeleteParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RevalidateParams {
     /// Numeric identifiers of 1 to 100 memories to revalidate. Revalidation resets the decay
     /// clock without changing any other field.
@@ -235,6 +267,7 @@ pub struct RevalidateParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NeighborsParams {
     /// Numeric identifier of the memory whose direct neighbors are requested.
     #[schemars(description = "Numeric identifier of seed memory.")]
@@ -248,6 +281,7 @@ pub struct NeighborsParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TraverseParams {
     /// Numeric identifier of the memory where traversal begins.
     #[schemars(description = "Numeric identifier of start memory.")]
@@ -269,6 +303,7 @@ pub struct TraverseParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PathParams {
     /// Numeric identifier of the memory at the start of the path.
     #[schemars(description = "Numeric identifier of start memory.")]
@@ -285,6 +320,7 @@ pub struct PathParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HubsParams {
     /// Number of the most-connected memories to return. The default is 10 and the maximum is 50.
     #[schemars(
@@ -295,6 +331,7 @@ pub struct HubsParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateParams {
     /// Numeric identifier of the memory to update.
     #[schemars(description = "Numeric identifier to update.")]
@@ -338,6 +375,7 @@ pub struct UpdateParams {
     pub memory_type: Option<MemoryType>,
     /// Complete replacement set of typed metadata. An empty object clears it. See
     /// [`MemoryAttrs`] for which fields apply to each memory type.
+    #[serde(default, deserialize_with = "deserialize_attrs")]
     #[schemars(
         description = "Full replacement metadata. `{}` clears. `status` for tasks, findings, issues;\n\
             `severity` for findings, issues; `priority` for tasks; `outcome` and `reversible` for decisions;\n\
@@ -378,13 +416,16 @@ mod tests {
             ("phase", "active"),
         ];
         for (field, value) in fields {
-            let mut input = json!({"query": "memory"});
-            input[field] = json!(value);
-            assert!(serde_json::from_value::<SearchParams>(input.clone()).is_ok());
-            assert!(serde_json::from_value::<ListParams>(input.clone()).is_ok());
-            input[field] = json!("unknown");
-            assert!(serde_json::from_value::<SearchParams>(input.clone()).is_err());
-            assert!(serde_json::from_value::<ListParams>(input).is_err());
+            for (value, valid) in [(value, true), ("unknown", false)] {
+                let mut input = json!({});
+                input[field] = json!(value);
+                assert_eq!(
+                    serde_json::from_value::<ListParams>(input.clone()).is_ok(),
+                    valid
+                );
+                input["query"] = json!("memory");
+                assert_eq!(serde_json::from_value::<SearchParams>(input).is_ok(), valid);
+            }
         }
     }
 
