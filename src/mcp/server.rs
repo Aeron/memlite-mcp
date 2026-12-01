@@ -425,11 +425,14 @@ impl MemServer {
         &self,
         Parameters(p): Parameters<TraverseParams>,
     ) -> Result<CallToolResult, McpError> {
-        let direction = p.direction.unwrap_or_default();
+        let depth = p.depth.unwrap_or(2);
+        if !(1..=5).contains(&depth) {
+            return tool_err("depth must be between 1 and 5");
+        }
         let Some(store) = self.store_if_present().await? else {
             return tool_ok(serde_json::json!({"start_id": p.start_id, "nodes": [], "edges": []}));
         };
-        let depth = p.depth.unwrap_or(2);
+        let direction = p.direction.unwrap_or_default();
         let result = store
             .traverse(p.start_id, depth, p.kind.as_deref(), direction)
             .await
@@ -446,10 +449,13 @@ impl MemServer {
         &self,
         Parameters(p): Parameters<PathParams>,
     ) -> Result<CallToolResult, McpError> {
+        let max_hops = p.max_hops.unwrap_or(6);
+        if !(1..=10).contains(&max_hops) {
+            return tool_err("max_hops must be between 1 and 10");
+        }
         let Some(store) = self.store_if_present().await? else {
             return tool_ok(serde_json::json!({"found": false, "path": []}));
         };
-        let max_hops = p.max_hops.unwrap_or(6);
         let result = store
             .path(p.from_id, p.to_id, max_hops)
             .await
@@ -466,10 +472,13 @@ impl MemServer {
         &self,
         Parameters(p): Parameters<HubsParams>,
     ) -> Result<CallToolResult, McpError> {
+        let top_n = p.top_n.unwrap_or(10);
+        if !(1..=50).contains(&top_n) {
+            return tool_err("top_n must be between 1 and 50");
+        }
         let Some(store) = self.store_if_present().await? else {
             return tool_ok(serde_json::json!([]));
         };
-        let top_n = p.top_n.unwrap_or(10);
         let entries = store.hubs(top_n).await.map_err(ServerError::StoreOp)?;
         tool_ok(hubs_json(entries))
     }

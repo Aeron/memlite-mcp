@@ -73,6 +73,18 @@ impl ServerProcess {
         self.initialize_with_capabilities(json!({}));
     }
 
+    fn initialize_mode(&mut self, modern: bool) -> Value {
+        if modern {
+            json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}
+            })
+        } else {
+            self.initialize();
+            json!({})
+        }
+    }
+
     fn begin_initialize(&mut self, capabilities: Value) {
         let response = self.request(json!({
             "jsonrpc": "2.0",
@@ -470,6 +482,71 @@ fn stdio_stats_rejects_dangling_database_symlink() {
     server.shutdown();
 }
 
+#[test]
+fn stdio_rejects_invalid_graph_bounds_and_enums_with_or_without_database() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("fixture");
+    fs::create_dir(&project).unwrap();
+
+    for modern in [false, true] {
+        let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let db_path = fixture_db_path(&project, db_dir.path());
+        let log = db_dir.path().join("graph-validation.log");
+        let mut server = ServerProcess::start(&project, db_dir.path(), &log);
+        let meta = server.initialize_mode(modern);
+        for present in [false, true] {
+            if present {
+                fs::File::create(&db_path).unwrap();
+                let stats = server.call_tool(&meta, "memory_stats", json!({}));
+                assert!(stats["result"]["content"][0]["text"].is_string(), "{stats}");
+                assert_ne!(stats["result"]["isError"], true, "{stats}");
+            }
+            for (tool, field, upper, args) in [
+                ("memory_traverse", "depth", 5, json!({"start_id": 1})),
+                (
+                    "memory_path",
+                    "max_hops",
+                    10,
+                    json!({"from_id": 1, "to_id": 2}),
+                ),
+                ("memory_hubs", "top_n", 50, json!({})),
+            ] {
+                for bound in [0, 1, upper, upper + 1] {
+                    let mut args = args.clone();
+                    args[field] = json!(bound);
+                    let response = server.call_tool(&meta, tool, args);
+                    let result = &response["result"];
+                    let text = result["content"][0]["text"].as_str().unwrap();
+                    if (1..=upper).contains(&bound) {
+                        assert_ne!(result["isError"], true, "{response}");
+                    } else {
+                        assert_eq!(result["isError"], true, "{response}");
+                        assert!(
+                            text.contains(&format!("{field} must be between 1 and {upper}")),
+                            "{response}"
+                        );
+                    }
+                }
+            }
+            for (tool, args) in [
+                (
+                    "memory_traverse",
+                    json!({"start_id": 1, "direction": "sideways"}),
+                ),
+                ("memory_list", json!({"memory_type": "invalid"})),
+                ("memory_list", json!({"status": "invalid"})),
+            ] {
+                let response = server.call_tool(&meta, tool, args);
+                assert_eq!(response["result"]["isError"], true, "{response}");
+                let text = response["result"]["content"][0]["text"].as_str().unwrap();
+                assert!(text.contains("unknown variant"), "{response}");
+            }
+            assert_eq!(db_path.try_exists().unwrap(), present);
+        }
+        server.shutdown();
+    }
+}
+
 #[tokio::test]
 async fn stdio_rejects_unknown_arguments_without_changing_attrs() {
     let root = tempfile::tempdir().unwrap();
@@ -480,17 +557,7 @@ async fn stdio_rejects_unknown_arguments_without_changing_attrs() {
         let db_path = fixture_db_path(&project, db_dir.path());
         let log = db_dir.path().join("validation.log");
         let mut server = ServerProcess::start(&project, db_dir.path(), &log);
-        if !modern {
-            server.initialize();
-        }
-        let meta = if modern {
-            json!({
-                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                "io.modelcontextprotocol/clientCapabilities": {}
-            })
-        } else {
-            json!({})
-        };
+        let meta = server.initialize_mode(modern);
         let mut call = |name: &str, arguments: Value| server.call_tool(&meta, name, arguments);
 
         // Initializing the schema and seeding old metadata without model inference

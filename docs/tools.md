@@ -9,13 +9,14 @@ types, typed attributes, trust and decay, relations, and references. See
 MCP requests and tool arguments use JSON. `memory_list` and `memory_search`
 return deterministic block text with literal prose. Other successful
 structured tool content uses the [TOON v4.1 Working Draft](https://toonformat.dev).
-Tools return errors as plain text. All output formats omit null and empty
+Tool-level errors carry plain text. All output formats omit null and empty
 collection fields.
 
 Memory types, typed-attribute filters, and traversal directions use enum
-schemas. MCP rejects invalid enum values with `invalid_params` errors before
-running the tool. The CLI rejects them during argument parsing. Relation
-kinds remain free-form.
+schemas. Invalid enum values and out-of-range graph arguments return a tool
+result with `isError: true` and plain-text content, not a JSON-RPC
+`invalid_params` error. The CLI rejects invalid enums during argument parsing.
+Relation kinds remain free-form.
 
 MCP tool operations may pass through an elected shared worker. Proxying does
 not change tool schemas or output. A request that overlaps worker failover
@@ -183,7 +184,7 @@ The tool traverses the graph breadth first from a start memory and returns
 | Parameter | Required | Description |
 |---|---|---|
 | `start_id` | yes | Provide the numeric identifier of the start memory. |
-| `depth` | no | Limit the breadth-first traversal depth. The default is 2; the maximum is 5. |
+| `depth` | no | Limit the breadth-first traversal depth to 1 through 5. The default is 2. |
 | `kind` | no | Traverse only edges with this exact kind. |
 | `direction` | no | Choose `out`, `in`, or `both`. The default is `out`. |
 
@@ -198,7 +199,7 @@ the source. Each step carries the relation kind used to reach it.
 |---|---|---|
 | `from_id` | yes | Provide the numeric identifier of the start memory. |
 | `to_id` | yes | Provide the numeric identifier of the destination memory. |
-| `max_hops` | no | Limit how many hops to explore. The default is 6; the maximum is 10. |
+| `max_hops` | no | Limit how many hops to explore, from 1 through 10. The default is 6. |
 
 ## memory_hubs
 
@@ -210,7 +211,7 @@ orient yourself at the start of a session.
 
 | Parameter | Required | Description |
 |---|---|---|
-| `top_n` | no | Set how many top hubs to return. The default is 10; the maximum is 50. |
+| `top_n` | no | Set how many top hubs to return, from 1 through 50. The default is 10. |
 
 ## memory_stats
 
