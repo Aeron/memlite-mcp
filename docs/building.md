@@ -17,6 +17,17 @@ the bundled ONNX Runtime objects:
 export MACOSX_DEPLOYMENT_TARGET=13.4
 ```
 
+## Prebuilt binary requirements
+
+Raw Linux release archives use system libraries. They require glibc 2.38 or
+newer, OpenSSL 3, and libstdc++ from GCC 13.1 or newer on x86-64 or GCC 14.1
+or newer on ARM64. The Homebrew formula instead declares OpenSSL and sets the
+loader and library paths for Homebrew's Linux runtime.
+
+Release CI smoke-tests on Ubuntu 24.04 and macOS 15, not on the minimum
+runtimes. The macOS deployment target and the Linux library requirements
+are not runtime verification on those minimum versions.
+
 ## Install with Cargo
 
 ```sh
