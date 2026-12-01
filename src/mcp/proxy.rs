@@ -2,7 +2,7 @@ use std::{io, os::unix::net::UnixStream as StdUnixStream, sync::Arc, thread, tim
 
 use anyhow::anyhow;
 use rmcp::{
-    ErrorData as McpError, RoleServer, ServerHandler, ServiceError, ServiceExt,
+    ErrorData as McpError, Peer, RoleClient, RoleServer, ServerHandler, ServiceError, ServiceExt,
     model::*,
     service::{NotificationContext, QuitReason, RequestContext},
 };
@@ -64,7 +64,7 @@ impl ProxyServer {
 
     async fn upstream(
         &self,
-        context: RequestContext<RoleServer>,
+        context: &RequestContext<RoleServer>,
     ) -> Result<&Arc<Remote>, McpError> {
         // Only the legacy initialize handshake sets peer info and can supply roots
         if context.peer.peer_info().is_none() {
@@ -75,7 +75,9 @@ impl ProxyServer {
                 .map_err(internal_error);
         }
 
-        tokio::time::timeout(Duration::from_secs(10), async {
+        // Allowing 10s for roots, 10s for connection retries, and one final attempt
+        const READY_TIMEOUT: Duration = Duration::from_secs(25);
+        tokio::time::timeout(READY_TIMEOUT, async {
             loop {
                 let notified = self.ready.notified();
                 if let Some(upstream) = self.upstream.get() {
@@ -86,8 +88,34 @@ impl ProxyServer {
         })
         .await
         .map_err(|_| {
-            McpError::internal_error("shared worker unavailable after 10s".to_owned(), None)
+            McpError::internal_error(
+                format!("shared worker unavailable after {READY_TIMEOUT:?}"),
+                None,
+            )
         })
+    }
+
+    async fn worker_peer(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Peer<RoleClient>, McpError> {
+        let peer = context
+            .ct
+            .run_until_cancelled(async {
+                self.upstream(context)
+                    .await?
+                    .peer()
+                    .await
+                    .map_err(internal_error)
+            })
+            .await;
+        match peer {
+            Some(peer) if !context.ct.is_cancelled() => peer,
+            _ => Err(McpError::internal_error(
+                "request cancelled".to_owned(),
+                None,
+            )),
+        }
     }
 
     async fn connect(&self, root_uris: &[String]) -> anyhow::Result<Arc<Remote>> {
@@ -107,12 +135,7 @@ impl ServerHandler for ProxyServer {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let peer = self
-            .upstream(context)
-            .await?
-            .peer()
-            .await
-            .map_err(internal_error)?;
+        let peer = self.worker_peer(&context).await?;
         peer.list_tools(request).await.map_err(forward_error)
     }
 
@@ -121,12 +144,7 @@ impl ServerHandler for ProxyServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let peer = self
-            .upstream(context)
-            .await?
-            .peer()
-            .await
-            .map_err(internal_error)?;
+        let peer = self.worker_peer(&context).await?;
         peer.call_tool(request)
             .await
             .map(CallToolResponse::Complete)
