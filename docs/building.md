@@ -20,7 +20,7 @@ export MACOSX_DEPLOYMENT_TARGET=13.4
 ## Install with Cargo
 
 ```sh
-cargo install memlite-mcp
+cargo install --locked memlite-mcp
 ```
 
 Cargo's binary directory must be on your `PATH` to run `memlite`.
