@@ -121,8 +121,9 @@ memlite tool store <content> --memory-type <type> --summary <summary> [options]
 
 #### `tool search`
 
-Searches memories by semantic similarity. Wraps
-[`memory_search`](tools.md#memory_search).
+Ranks literal matches of the full query before semantic results. Wraps
+[`memory_search`](tools.md#memory_search). Quote shell-sensitive text, for
+example `memlite tool search 'owner/repo#123'`.
 
 ```
 memlite tool search <query> [options]
@@ -130,7 +131,7 @@ memlite tool search <query> [options]
 
 | Argument | Kind | Description |
 |---|---|---|
-| `query` | positional, required | Natural-language query |
+| `query` | positional, required | Natural-language query or literal text |
 | `--limit` | flag | Maximum number of results |
 | `--max-distance` | flag | Maximum cosine distance, from 0 to 2 |
 | `--min-confidence` | flag | Minimum effective confidence after decay, from 0 to 1 |

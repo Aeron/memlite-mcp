@@ -205,6 +205,28 @@ pub(super) fn parse_compact_memory_row(row: &libsql::Row) -> Result<CompactMemor
     })
 }
 
+/// Checks an ASCII-lowercase, nonempty literal phrase at word boundaries.
+pub(super) fn contains_literal_phrase(content: &str, literal: &str) -> bool {
+    let content = content.to_ascii_lowercase();
+    let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut from = 0;
+    while let Some(offset) = content[from..].find(literal) {
+        let start = from + offset;
+        let end = start + literal.len();
+        if !content[..start]
+            .chars()
+            .next_back()
+            .is_some_and(is_word_char)
+            && !content[end..].chars().next().is_some_and(is_word_char)
+        {
+            return true;
+        }
+        // Advancing one character so overlapping occurrences are checked too
+        from = start + content[start..].chars().next().unwrap().len_utf8();
+    }
+    false
+}
+
 /// Tokenises a text string into a deduplicated set of lowercase alphanumeric words (length >= 2).
 fn word_set(text: &str) -> HashSet<String> {
     text.split(|c: char| !c.is_alphanumeric())

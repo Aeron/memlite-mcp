@@ -1,5 +1,6 @@
 use std::{
-    fs::OpenOptions, io::ErrorKind, os::unix::fs::OpenOptionsExt, path::Path, time::Duration,
+    collections::HashSet, fs::OpenOptions, io::ErrorKind, os::unix::fs::OpenOptionsExt, path::Path,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -7,9 +8,9 @@ use libsql::{Builder, Connection, Database, OpenFlags, Value};
 use tokio::sync::Mutex;
 
 use super::helpers::{
-    build_where, clamp_finite, fetch_memory_summaries_by_ids, floats_to_blob,
-    parse_compact_memory_row, parse_memory_row, relations_to_json, rerank_by_overlap, tags_to_json,
-    unix_secs,
+    build_where, clamp_finite, contains_literal_phrase, fetch_memory_summaries_by_ids,
+    floats_to_blob, parse_compact_memory_row, parse_memory_row, relations_to_json,
+    rerank_by_overlap, tags_to_json, unix_secs,
 };
 #[cfg(test)]
 use super::options::InsertOptions;
@@ -121,7 +122,7 @@ impl MemoryStore {
         })
     }
 
-    /// Opens an isolated deferred transaction for multi-query graph reads.
+    /// Opens an isolated deferred transaction for multi-query reads.
     async fn read_transaction(&self) -> Result<libsql::Transaction> {
         let conn = self.db.connect()?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -246,11 +247,11 @@ impl MemoryStore {
         Ok(ids)
     }
 
-    /// Selects memories by cosine distance, then ranks them by word overlap.
+    /// Ranks literal phrases by cosine distance, then semantic matches by word overlap.
     ///
-    /// Fetches up to `limit * 4` candidates (capped at 400), using a cosine scan
-    /// with metadata filters and the vector index otherwise. Applies score cutoffs
-    /// to the candidates before ranking and returning the top `limit` results.
+    /// Fetches up to `limit * 4` semantic candidates (capped at 400), using a cosine
+    /// scan with metadata filters and the vector index otherwise. Applies the same
+    /// metadata filters and score cutoffs to literal and semantic candidates.
     pub async fn search(
         &self,
         query_text: &str,
@@ -263,50 +264,83 @@ impl MemoryStore {
             return Ok(Vec::new());
         }
 
-        let emb_blob = floats_to_blob(query_embedding);
-        let candidate_limit = (limit as i64).saturating_mul(4).min(400);
-        let (sql, params) = if filter.is_empty() {
-            (
-                format!(
-                    "select
-                        m.rowid, m.content, m.summary, m.tags,
-                        m.created_at, m.updated_at, m.context,
-                        m.confidence, m.decay_rate, m.last_seen_at, m.type,
-                        m.relations, m.refs, m.attrs,
-                        vector_distance_cos(m.embedding, ?1) as dist
-                    from vector_top_k('{VECTOR_INDEX_NAME}', ?1, ?2) as v
-                    join memories m on m.rowid = v.id
-                    order by dist asc"
-                ),
-                vec![Value::Blob(emb_blob), Value::Integer(candidate_limit)],
+        const SELECT_RESULT: &str = "select
+            m.rowid, m.content, m.summary, m.tags,
+            m.created_at, m.updated_at, m.context,
+            m.confidence, m.decay_rate, m.last_seen_at, m.type,
+            m.relations, m.refs, m.attrs,
+            vector_distance_cos(m.embedding, ?1) as dist";
+
+        let limit = limit as usize;
+        let mut params = vec![Value::Blob(floats_to_blob(query_embedding))];
+        let where_sql = build_where(&filter, &mut params)?;
+        let literal = query_text.trim().to_ascii_lowercase();
+        let conn = self.read_transaction().await?;
+
+        // Looking beyond the vector pool while keeping both reads on the same snapshot
+        let mut exact = Vec::new();
+        if !literal.is_empty() {
+            let conjunction = if where_sql.is_empty() { "where" } else { "and" };
+            let sql = format!(
+                "{SELECT_RESULT} from memories m {where_sql}
+                 {conjunction} instr(lower(m.content), ?) > 0 and m.embedding is not null
+                 order by dist asc, m.rowid asc"
+            );
+            let mut literal_params = params.clone();
+            literal_params.push(Value::Text(literal.clone()));
+            exact = Self::read_search_results(
+                &conn,
+                &sql,
+                literal_params,
+                &cutoffs,
+                limit,
+                Some(&literal),
+            )
+            .await?;
+            if exact.len() == limit {
+                return Ok(exact);
+            }
+        }
+
+        // Keeping semantic pool and ranking unchanged apart from literal matches
+        let candidate_limit = limit.saturating_mul(4).min(400);
+        params.push(Value::Integer(candidate_limit as i64));
+        let sql = if where_sql.is_empty() {
+            format!(
+                "{SELECT_RESULT}
+                 from vector_top_k('{VECTOR_INDEX_NAME}', ?1, ?2) as v
+                 join memories m on m.rowid = v.id
+                 order by dist asc"
             )
         } else {
-            let mut params = vec![Value::Blob(emb_blob)];
-            let where_sql = build_where(&filter, &mut params)?;
-            params.push(Value::Integer(candidate_limit));
-            (
-                format!(
-                    "select
-                        rowid, content, summary, tags,
-                        created_at, updated_at, context,
-                        confidence, decay_rate, last_seen_at, type, relations, refs, attrs,
-                        vector_distance_cos(embedding, ?) as dist
-                    from memories
-                    {where_sql}
-                    order by dist asc
-                    limit ?"
-                ),
-                params,
-            )
+            format!("{SELECT_RESULT} from memories m {where_sql} order by dist asc limit ?")
         };
-        let mut rows = self
-            .read_conn
-            .query(&sql, libsql::params_from_iter(params))
-            .await?;
+        let mut candidates =
+            Self::read_search_results(&conn, &sql, params, &cutoffs, candidate_limit, None).await?;
+        if !exact.is_empty() {
+            let exact_ids: HashSet<_> = exact.iter().map(|(memory, _)| memory.id).collect();
+            candidates.retain(|(memory, _)| !exact_ids.contains(&memory.id));
+        }
+        let remaining = limit - exact.len();
+        exact.extend(rerank_by_overlap(query_text, candidates, remaining));
+        Ok(exact)
+    }
 
-        // Applying score cutoffs before keyword ranking and truncation
+    /// Reads sorted candidates until the limit or distance cutoff is reached.
+    async fn read_search_results(
+        conn: &Connection,
+        sql: &str,
+        params: Vec<Value>,
+        cutoffs: &SearchCutoffs,
+        limit: usize,
+        literal: Option<&str>,
+    ) -> Result<Vec<(Memory, f64)>> {
+        let mut rows = conn.query(sql, libsql::params_from_iter(params)).await?;
+
         let mut results = Vec::new();
-        while let Some(row) = rows.next().await? {
+        while results.len() < limit
+            && let Some(row) = rows.next().await?
+        {
             let dist: f64 = row.get(14)?;
             if cutoffs.max_distance.is_some_and(|max| dist > max) {
                 break;
@@ -315,12 +349,12 @@ impl MemoryStore {
             if cutoffs
                 .min_confidence
                 .is_none_or(|min| memory.effective_confidence() >= min)
+                && literal.is_none_or(|literal| contains_literal_phrase(&memory.content, literal))
             {
                 results.push((memory, dist));
             }
         }
-
-        Ok(rerank_by_overlap(query_text, results, limit as usize))
+        Ok(results)
     }
 
     /// Returns memories ordered by creation time, newest first.
@@ -2127,7 +2161,11 @@ mod tests {
             .await
             .unwrap();
         let id2 = store
-            .insert("rust programming language", &V2, InsertOptions::default())
+            .insert(
+                "rust language for programming",
+                &V2,
+                InsertOptions::default(),
+            )
             .await
             .unwrap();
 
@@ -2148,6 +2186,106 @@ mod tests {
             results[0].0.id, id2,
             "word-overlap re-rank should put the matching item first"
         );
+    }
+
+    #[tokio::test]
+    async fn search_recalls_literal_phrases_outside_cosine_pool() {
+        let (store, _tmp) = fresh().await;
+        let tags = ["in-scope".to_owned()];
+        let opts = || InsertOptions {
+            tags: &tags,
+            ..Default::default()
+        };
+        let phrases = [
+            "ABC-123",
+            "#123",
+            "owner/repo#123",
+            "AB#123",
+            "OPS_2-123",
+            "src/db/store.rs",
+            "error: \"disk full\"",
+            "::",
+            "a#a",
+        ];
+
+        // Keeping all literal matches beyond the 40-row cosine pool
+        let decoys = phrases.map(|phrase| format!("x{phrase} {phrase}_more"));
+        let decoys = format!("ABC 123 AB 123 OPS 2-123 {}", decoys.join(" "));
+        for _ in 0..40 {
+            store.insert(&decoys, &[0.8, 0.6], opts()).await.unwrap();
+        }
+        for phrase in phrases {
+            let content = if phrase == "a#a" {
+                "xa#a#a".to_owned()
+            } else {
+                format!("See ({}).", phrase.to_ascii_lowercase())
+            };
+            let id = store.insert(&content, &V2, opts()).await.unwrap();
+            for tags in [Some(tags.as_slice()), None] {
+                let results = store
+                    .search(
+                        &format!(" {phrase} "),
+                        &V1,
+                        FilterOptions {
+                            tags,
+                            ..Default::default()
+                        },
+                        10,
+                        SearchCutoffs::default(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!((results[0].0.id, results[0].1), (id, 1.0), "{phrase}");
+                assert!(results.len() <= 10);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn literal_search_merges_without_duplicates_and_respects_filters() {
+        let (store, _tmp) = fresh().await;
+        let tags = ["in-scope".to_owned()];
+        let confidence = |score| InsertOptions {
+            tags: &tags,
+            confidence: Some(score),
+            ..Default::default()
+        };
+        let near = store.insert("ABC-123", &V1, confidence(0.5)).await.unwrap();
+        let far = store.insert("abc-123", &V2, confidence(0.8)).await.unwrap();
+        let other = store
+            .insert("not literal", &V1, confidence(1.0))
+            .await
+            .unwrap();
+        store
+            .insert("ABC-123", &V1, InsertOptions::default())
+            .await
+            .unwrap();
+
+        for (max_distance, min_confidence, expected) in [
+            (None, None, &[near, far, other][..]),
+            (None, Some(0.8), &[far, other]),
+            (Some(0.0), None, &[near, other]),
+            (Some(0.0), Some(0.8), &[other]),
+        ] {
+            let results = store
+                .search(
+                    "ABC-123",
+                    &V1,
+                    FilterOptions {
+                        tags: Some(&tags),
+                        ..Default::default()
+                    },
+                    10,
+                    SearchCutoffs {
+                        max_distance,
+                        min_confidence,
+                    },
+                )
+                .await
+                .unwrap();
+            let ids: Vec<_> = results.iter().map(|(memory, _)| memory.id).collect();
+            assert_eq!(ids, expected);
+        }
     }
 
     #[tokio::test]

@@ -72,7 +72,7 @@ pub struct UpdateOptions<'a> {
     pub refs: Option<&'a [String]>,
 }
 
-/// Optional score cutoffs for the cosine candidate pool.
+/// Optional score cutoffs for search candidates.
 #[derive(Default)]
 pub struct SearchCutoffs {
     /// Inclusive upper bound on cosine distance: 0 is closest, 2 is farthest.
@@ -121,19 +121,4 @@ pub struct FilterOptions<'a> {
     pub phase: Option<MemoryAttrPhase>,
     /// Restricts results to memories whose refs array contains this substring.
     pub refs_contain: Option<&'a str>,
-}
-
-impl FilterOptions<'_> {
-    /// Returns true when no effective pre-filter is present.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.ids.is_none()
-            && self.tags.is_none_or(|tags| tags.is_empty())
-            && self.memory_type.is_none()
-            && self.status.is_none()
-            && self.severity.is_none()
-            && self.priority.is_none()
-            && self.outcome.is_none()
-            && self.phase.is_none()
-            && self.refs_contain.is_none()
-    }
 }

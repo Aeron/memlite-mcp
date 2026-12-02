@@ -61,11 +61,17 @@ Each item accepts the following fields.
 
 ## memory_search
 
-Search first selects candidates by cosine similarity, then reorders them by
-whole-word overlap between the query and memory content. Word overlap
-determines the final order; cosine distance breaks ties. Without metadata
-filters, search uses the DiskANN vector index. With metadata filters, search
-uses an exact cosine scan so those filters apply before candidate selection.
+Search ranks literal matches of the full query in stored content first, ordered
+by cosine distance. It trims outer query whitespace and ignores ASCII case.
+Punctuation and internal whitespace must match; letters, numbers, and `_`
+cannot touch either end. For example, `ABC-123` does not get a literal match
+from `ABC 123` or `ABC-1230`, and `#123` does not get one from `owner/repo#123`.
+
+Search fills remaining slots with semantic results, without duplicates. It
+selects those candidates by cosine similarity and ranks them by whole-word
+overlap, with cosine distance breaking ties. Without metadata filters, it
+uses the DiskANN vector index. With metadata filters, it uses an exact cosine
+scan. Both literal and semantic candidates must match the filters.
 
 Lower `distance` values indicate closer cosine matches, but results need not
 follow distance order after word-overlap ranking. Optional score cutoffs apply
@@ -82,7 +88,7 @@ summary.
 
 | Parameter | Required | Description |
 |---|---|---|
-| `query` | yes | Provide a natural-language query. |
+| `query` | yes | Provide a natural-language query or literal text, e.g. `src/db/store.rs` or `error: disk full`. |
 | `limit` | no | Return at most this many results. The default is 10; the maximum is 100. |
 | `max_distance` | no | Keep candidates at or below this cosine distance, from 0 to 2. Omit for no cutoff. |
 | `min_confidence` | no | Keep candidates with effective confidence at or above this value, from 0 to 1. Confidence is measured after decay. Omit for no cutoff. |

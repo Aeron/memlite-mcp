@@ -47,7 +47,7 @@ Graph rows: identifiers + one-line selection signals, not full memories. Fetch c
 
 ### How `memory_search` ranks
 
-Cosine picks candidates; keyword overlap ranks; cosine breaks ties. Distances may be out of order. Metadata filters apply before candidate selection. Optional cutoffs before ranking: `max_distance: 0.4` requires distance <=0.4; `min_confidence: 0.8` requires confidence >=0.8 after decay. Result missing? Relax filters, then rephrase. High similarity not proof of duplicate or truth.
+Full query in content? Literal matches first by cosine distance. Punctuation matters. Then semantic matches: cosine picks pool, keyword overlap ranks, cosine breaks ties. Distances may be out of order. Filters and cutoffs apply to both: `max_distance: 0.4` requires distance <=0.4; `min_confidence: 0.8` requires confidence >=0.8 after decay. Result missing? Relax filters, then rephrase. High similarity not proof of duplicate or truth.
 
 ### Distance scores
 

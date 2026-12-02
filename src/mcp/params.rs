@@ -42,8 +42,11 @@ fn deserialize_attrs<'de, D: Deserializer<'de>>(
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchParams {
-    /// Natural-language query used to find semantically related memories.
-    #[schemars(description = "Natural-language query.", length(min = 1))]
+    /// Natural-language query or literal text to find in memory content.
+    #[schemars(
+        description = "Natural-language query or literal text, e.g. owner/repo#123.",
+        length(min = 1)
+    )]
     pub query: String,
     /// Maximum number of results to return. The default is 10 and the maximum is 100.
     #[schemars(description = "Result limit (default 10, max 100).", range(max = 100))]

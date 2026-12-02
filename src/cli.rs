@@ -128,7 +128,7 @@ struct StoreArgs {
 
 #[derive(Args)]
 struct SearchArgs {
-    /// Natural-language query.
+    /// Natural-language query or literal text, such as ABC-123.
     query: String,
 
     /// Maximum number of results.
