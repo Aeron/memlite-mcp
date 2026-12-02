@@ -39,11 +39,29 @@ const MIGRATIONS: &[&[&str]] = &[&[
         primary key (from_id, to_id, kind)
     )",
     "create index memory_relations_to on memory_relations (to_id)",
+], &[
+    "create virtual table memories_fts using fts5(
+        content, content='memories', content_rowid='id', tokenize='trigram'
+    )",
+    "insert into memories_fts (memories_fts) values ('rebuild')",
+    // Finding the rare rows whose content the trigram tokenizer stops indexing at a NUL byte
+    "create index memories_nul_idx on memories (id) where instr(content, char(0)) > 0",
+    "create trigger memories_fts_insert after insert on memories begin
+        insert into memories_fts (rowid, content) values (new.id, new.content);
+    end",
+    "create trigger memories_fts_delete after delete on memories begin
+        insert into memories_fts (memories_fts, rowid, content) values ('delete', old.id, old.content);
+    end",
+    "create trigger memories_fts_update after update of content on memories
+        when old.content != new.content begin
+        insert into memories_fts (memories_fts, rowid, content) values ('delete', old.id, old.content);
+        insert into memories_fts (rowid, content) values (new.id, new.content);
+    end",
 ]];
 
 const SCHEMA_VERSION: usize = MIGRATIONS.len();
 
-/// Applies the initial schema and validates the configured embedding model.
+/// Applies pending schema migrations and validates the configured embedding model.
 ///
 /// Reading the version after acquiring the write transaction makes startup safe
 /// when multiple server processes open a new project database concurrently.
@@ -56,6 +74,9 @@ pub async fn run(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let version = check_version(&tx).await?;
+    if version != 0 {
+        check_compressed_schema(&tx, version).await?;
+    }
 
     if version < SCHEMA_VERSION {
         if embedding_dimensions == 0 {
@@ -77,8 +98,7 @@ pub async fn run(
             .await?;
     }
 
-    // Validating compressed schema and embedding model
-    check_compressed_schema(&tx, version).await?;
+    // Validating the embedding model before committing any schema changes
     check_embedding_model(&tx, model_name).await?;
     tx.commit().await?;
     Ok(())
@@ -407,6 +427,94 @@ mod tests {
             rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
             1
         );
+    }
+
+    async fn matching_ids(conn: &libsql::Connection, phrase: &str) -> Vec<i64> {
+        let mut rows = conn
+            .query(
+                "select rowid from memories_fts where memories_fts match ? order by rowid",
+                [format!("\"{phrase}\"")],
+            )
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            ids.push(row.get(0).unwrap());
+        }
+        ids
+    }
+
+    #[tokio::test]
+    async fn v1_upgrade_backfills_fts_and_keeps_indexes_transactional() {
+        const INSERT: &str =
+            "insert into memories (content, summary, created_at, updated_at, embedding)
+                               values (?, 'fixture', 1, 1, vector32('[1,0]'))";
+        let conn = mem_conn().await;
+        for statement in MIGRATIONS[0] {
+            conn.execute(&statement.replace("{embedding_dimensions}", "2"), ())
+                .await
+                .unwrap();
+        }
+        conn.execute("pragma user_version = 1", ()).await.unwrap();
+        conn.execute(
+            "insert into meta values ('embedding_model', 'test-model')",
+            (),
+        )
+        .await
+        .unwrap();
+        conn.execute(INSERT, ["ABC-123"]).await.unwrap();
+
+        // Rejecting a model mismatch without leaving partial schema changes
+        assert!(
+            run(&conn, "wrong-model", 2)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("embedding model mismatch")
+        );
+        assert_eq!(user_version(&conn).await.unwrap(), 1);
+        run(&conn, "test-model", 2).await.unwrap();
+        assert_eq!(user_version(&conn).await.unwrap(), SCHEMA_VERSION);
+        assert_eq!(matching_ids(&conn, "ABC-123").await, [1]);
+
+        // Exercising all triggers with rollback and commit
+        for commit in [false, true] {
+            let tx = conn.transaction().await.unwrap();
+            tx.execute(INSERT, ["DEF-234"]).await.unwrap();
+            let inserted = tx.last_insert_rowid();
+            assert_eq!(matching_ids(&tx, "DEF-234").await, [inserted]);
+            tx.execute("update memories set content = 'GHI-345' where id = 1", ())
+                .await
+                .unwrap();
+            assert!(matching_ids(&tx, "ABC-123").await.is_empty());
+            assert_eq!(matching_ids(&tx, "GHI-345").await, [1]);
+            tx.execute("delete from memories where id = ?", [inserted])
+                .await
+                .unwrap();
+            assert!(matching_ids(&tx, "DEF-234").await.is_empty());
+            if commit {
+                tx.commit().await.unwrap();
+                assert_eq!(matching_ids(&conn, "GHI-345").await, [1]);
+                assert!(matching_ids(&conn, "ABC-123").await.is_empty());
+            } else {
+                tx.rollback().await.unwrap();
+                assert_eq!(matching_ids(&conn, "ABC-123").await, [1]);
+                assert!(matching_ids(&conn, "GHI-345").await.is_empty());
+            }
+            assert!(matching_ids(&conn, "DEF-234").await.is_empty());
+            let mut rows = conn
+                .query(
+                    "select id from vector_top_k('memories_embedding_idx', vector32('[1,0]'), 10)",
+                    (),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+                1
+            );
+            assert!(rows.next().await.unwrap().is_none());
+        }
     }
 
     #[tokio::test]

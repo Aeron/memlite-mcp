@@ -40,6 +40,8 @@ caches, or log-file permissions.
 A schema-version preflight rejects databases from newer MemLite versions before
 applying persistent pragmas such as WAL mode. Migrations recheck the version
 inside their write transaction before changing schema or model metadata.
+On first open, schema version 2 builds a text index and reuses the existing
+embeddings.
 
 ### Durability
 
@@ -88,6 +90,16 @@ the embedding cache too if recovery must work offline. Otherwise, MemLite can
 download the model files again. Backups cannot recover writes lost before the
 snapshot.
 
+## Upgrading
+
+Stop all `memlite serve` processes that share the database directory and wait
+for any `memlite tool` commands to finish. [Back up the databases](#backup-and-restore)
+before opening them with the new version. Older binaries cannot open a database
+with a newer schema.
+
+Restart all peers with the same MemLite version. Peers with different worker
+protocol versions cannot share a worker.
+
 ## Project identity
 
 MemLite resolves the project path in this order:
@@ -110,8 +122,7 @@ Filesystem-root and home-directory aliases, including symlinks, require
 database identity.
 
 Unsupported or malformed roots fall back to the next usable root or the
-working directory. Older versions treated some invalid roots as paths.
-MemLite does not migrate databases selected by those old strings.
+working directory.
 
 MCP workspace roots are a compatibility fallback. Multi-root hosts may
 start server processes with different working directories. Their automatic
@@ -140,7 +151,7 @@ repository root directory name, such as `memlite-mcp/src/config.rs`. See
 
 Each project database uses `<slug>-<hash>.db` inside `--db-dir`. The hash is the
 first 16 lowercase hexadecimal characters of the SHA256 of the resolved full
-project path, using the same hash input as the previous full-hash scheme.
+project path.
 For example, `/home/user/My Project` selects `my-project-78ce1d89993df547.db`.
 
 The slug is the lowercase ASCII basename. MemLite replaces runs of
@@ -169,9 +180,6 @@ The canonical socket path must fit the operating system's Unix socket limit
 request to use a shorter `--db-dir`. A shorter symlink alias does not help
 because the database directory is canonicalized.
 
-When upgrading from temporary socket paths, stop all existing `serve`
-processes sharing the database directory before starting upgraded processes.
-Old and new peers share the lock but cannot connect to each other's sockets.
 
 The worker keeps one lazy database handle per active project. Read-only
 sessions do not open or create absent databases. Embedding models also load

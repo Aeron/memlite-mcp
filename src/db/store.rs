@@ -265,7 +265,7 @@ impl MemoryStore {
         }
 
         const SELECT_RESULT: &str = "select
-            m.rowid, m.content, m.summary, m.tags,
+            m.rowid, cast(m.content as blob), m.summary, m.tags,
             m.created_at, m.updated_at, m.context,
             m.confidence, m.decay_rate, m.last_seen_at, m.type,
             m.relations, m.refs, m.attrs,
@@ -281,13 +281,24 @@ impl MemoryStore {
         let mut exact = Vec::new();
         if !literal.is_empty() {
             let conjunction = if where_sql.is_empty() { "where" } else { "and" };
+            let mut literal_params = params.clone();
+            // Scanning short queries that do not produce trigrams, or NUL queries FTS cannot parse
+            let fts = if literal.chars().nth(2).is_some() && !literal.contains('\0') {
+                literal_params.push(Value::Text(format!("\"{}\"", literal.replace('"', "\"\""))));
+                "m.rowid in (
+                    select rowid from memories_fts where memories_fts match ?
+                    union all
+                    select id from memories indexed by memories_nul_idx where instr(content, char(0)) > 0
+                 ) and"
+            } else {
+                ""
+            };
+            literal_params.push(Value::Text(literal.clone()));
             let sql = format!(
                 "{SELECT_RESULT} from memories m {where_sql}
-                 {conjunction} instr(lower(m.content), ?) > 0 and m.embedding is not null
+                 {conjunction} {fts} instr(lower(m.content), ?) > 0 and m.embedding is not null
                  order by dist asc, m.rowid asc"
             );
-            let mut literal_params = params.clone();
-            literal_params.push(Value::Text(literal.clone()));
             exact = Self::read_search_results(
                 &conn,
                 &sql,
@@ -373,7 +384,7 @@ impl MemoryStore {
 
         let sql = format!(
             "select
-                rowid, content, summary, tags, created_at, updated_at, context,
+                rowid, cast(content as blob), summary, tags, created_at, updated_at, context,
                 confidence, decay_rate, last_seen_at, type, relations, refs, attrs
             from memories
             {where_sql}
@@ -2205,7 +2216,10 @@ mod tests {
             "src/db/store.rs",
             "error: \"disk full\"",
             "::",
+            "!!!",
             "a#a",
+            "équipe#42",
+            "part\0part",
         ];
 
         // Keeping all literal matches beyond the 40-row cosine pool
@@ -2215,10 +2229,10 @@ mod tests {
             store.insert(&decoys, &[0.8, 0.6], opts()).await.unwrap();
         }
         for phrase in phrases {
-            let content = if phrase == "a#a" {
-                "xa#a#a".to_owned()
-            } else {
-                format!("See ({}).", phrase.to_ascii_lowercase())
+            let content = match phrase {
+                "a#a" => "xa#a#a".to_owned(),
+                "OPS_2-123" => "prefix\0ops_2-123".to_owned(),
+                _ => format!("See ({}).", phrase.to_ascii_lowercase()),
             };
             let id = store.insert(&content, &V2, opts()).await.unwrap();
             for tags in [Some(tags.as_slice()), None] {
@@ -2236,6 +2250,7 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!((results[0].0.id, results[0].1), (id, 1.0), "{phrase}");
+                assert_eq!(results[0].0.content, content);
                 assert!(results.len() <= 10);
             }
         }

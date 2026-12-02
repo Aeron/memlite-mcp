@@ -129,7 +129,8 @@ pub(super) fn build_where(filter: &FilterOptions<'_>, params: &mut Vec<Value>) -
 /// 11=relations, 12=refs, 13=attrs.
 pub(super) fn parse_memory_row(row: &libsql::Row) -> Result<Memory> {
     let id: i64 = row.get(0)?;
-    let content: String = row.get(1)?;
+    // Reading content as bytes because libsql's text getter truncates at NUL
+    let content = String::from_utf8(row.get(1)?)?;
     let summary: String = row.get(2)?;
     let tags_json: String = row.get(3)?;
     let created_at: i64 = row.get(4)?;
