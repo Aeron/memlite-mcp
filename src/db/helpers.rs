@@ -206,9 +206,8 @@ pub(super) fn parse_compact_memory_row(row: &libsql::Row) -> Result<CompactMemor
     })
 }
 
-/// Checks an ASCII-lowercase, nonempty literal phrase at word boundaries.
+/// Checks a nonempty phrase at word boundaries in ASCII-lowercase inputs.
 pub(super) fn contains_literal_phrase(content: &str, literal: &str) -> bool {
-    let content = content.to_ascii_lowercase();
     let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
     let mut from = 0;
     while let Some(offset) = content[from..].find(literal) {

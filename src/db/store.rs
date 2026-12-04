@@ -277,9 +277,16 @@ impl MemoryStore {
         let literal = query_text.trim().to_ascii_lowercase();
         let conn = self.read_transaction().await?;
 
+        #[cfg(feature = "search-experiment")]
+        let experiment = super::hybrid::Experiment::from_env()?;
+        #[cfg(feature = "search-experiment")]
+        let legacy = experiment.is_none();
+        #[cfg(not(feature = "search-experiment"))]
+        let legacy = true;
+
         // Looking beyond the vector pool while keeping both reads on the same snapshot
         let mut exact = Vec::new();
-        if !literal.is_empty() {
+        if legacy && !literal.is_empty() {
             let conjunction = if where_sql.is_empty() { "where" } else { "and" };
             let mut literal_params = params.clone();
             // Scanning short queries that do not produce trigrams, or NUL queries FTS cannot parse
@@ -315,6 +322,8 @@ impl MemoryStore {
 
         // Keeping semantic pool and ranking unchanged apart from literal matches
         let candidate_limit = limit.saturating_mul(4).min(400);
+        #[cfg(feature = "search-experiment")]
+        let mut lexical_params = params.clone();
         params.push(Value::Integer(candidate_limit as i64));
         let sql = if where_sql.is_empty() {
             format!(
@@ -328,6 +337,41 @@ impl MemoryStore {
         };
         let mut candidates =
             Self::read_search_results(&conn, &sql, params, &cutoffs, candidate_limit, None).await?;
+        #[cfg(feature = "search-experiment")]
+        if let Some(experiment) = experiment {
+            let units = experiment
+                .lexicon(&conn, query_text, candidate_limit)
+                .await?;
+            let vector_count = candidates.len();
+            let mut seen: HashSet<_> = candidates.iter().map(|(memory, _)| memory.id).collect();
+            let ids: Vec<_> = units
+                .iter()
+                .flat_map(|unit| unit.ids.iter().copied())
+                .filter(|id| seen.insert(*id))
+                .take(candidate_limit)
+                .collect();
+            if !ids.is_empty() {
+                let conjunction = if where_sql.is_empty() { "where" } else { "and" };
+                lexical_params.push(Value::Text(serde_json::to_string(&ids)?));
+                let sql = format!(
+                    "{SELECT_RESULT} from memories m {where_sql}
+                     {conjunction} m.rowid in (select value from json_each(?)) and m.embedding is not null
+                     order by dist asc, m.rowid asc"
+                );
+                candidates.extend(
+                    Self::read_search_results(
+                        &conn,
+                        &sql,
+                        lexical_params,
+                        &cutoffs,
+                        candidate_limit,
+                        None,
+                    )
+                    .await?,
+                );
+            }
+            return Ok(experiment.rank(candidates, vector_count, &units, limit));
+        }
         if !exact.is_empty() {
             let exact_ids: HashSet<_> = exact.iter().map(|(memory, _)| memory.id).collect();
             candidates.retain(|(memory, _)| !exact_ids.contains(&memory.id));
@@ -360,7 +404,9 @@ impl MemoryStore {
             if cutoffs
                 .min_confidence
                 .is_none_or(|min| memory.effective_confidence() >= min)
-                && literal.is_none_or(|literal| contains_literal_phrase(&memory.content, literal))
+                && literal.is_none_or(|literal| {
+                    contains_literal_phrase(&memory.content.to_ascii_lowercase(), literal)
+                })
             {
                 results.push((memory, dist));
             }
