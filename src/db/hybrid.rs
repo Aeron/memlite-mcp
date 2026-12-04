@@ -6,6 +6,7 @@ use libsql::Connection;
 use super::{helpers::contains_literal_phrase, types::Memory};
 
 const MAX_CHUNKS: usize = 16;
+const BOUNDARY_RECHECK_ROWS: usize = 64;
 
 pub(super) struct Experiment {
     gain: f64,
@@ -71,12 +72,12 @@ impl Experiment {
         let mut lexicon = Vec::new();
         for (text, retry) in units {
             let mut literal = text;
-            let mut ids = probe(conn, literal, &nul, cap).await?;
+            let mut ids = probe(conn, literal, &nul, cap, self.whole && text == query).await?;
             if ids.is_empty() && retry {
                 let trimmed = literal.trim_matches(|ch: char| !ch.is_alphanumeric());
                 if trimmed != literal && indexable(trimmed) {
                     literal = trimmed;
-                    ids = probe(conn, literal, &nul, cap).await?;
+                    ids = probe(conn, literal, &nul, cap, false).await?;
                 }
             }
             let weight = rarity(ids.len(), cap);
@@ -204,6 +205,7 @@ async fn probe(
     unit: &str,
     nul: &[(i64, String)],
     cap: usize,
+    whole: bool,
 ) -> Result<Vec<i64>> {
     let (sql, pattern) = if indexable(unit) {
         (
@@ -217,11 +219,38 @@ async fn probe(
         )
     };
     let mut rows = conn
-        .query(sql, libsql::params![pattern, cap as i64 + 1])
+        .query(sql, libsql::params![pattern.as_str(), cap as i64 + 1])
         .await?;
     let mut ids = Vec::new();
     while let Some(row) = rows.next().await? {
         ids.push(row.get(0)?);
+    }
+    // Rechecking an overflowing whole phrase for longer lookalikes such as --flags
+    if whole && indexable(unit) && ids.len() > cap {
+        let budget = cap + BOUNDARY_RECHECK_ROWS;
+        let mut rows = conn
+            .query(
+                "select f.rowid, cast(m.content as blob) from memories_fts f
+             cross join memories m on m.rowid = f.rowid
+             where memories_fts match ? limit ?",
+                libsql::params![pattern, budget as i64],
+            )
+            .await?;
+        let mut verified = Vec::new();
+        let mut checked = 0;
+        while let Some(row) = rows.next().await? {
+            checked += 1;
+            let content = String::from_utf8(row.get(1)?)?.to_ascii_lowercase();
+            if contains_literal_phrase(&content, unit) {
+                verified.push(row.get(0)?);
+                if verified.len() > cap {
+                    return Ok(ids);
+                }
+            }
+        }
+        if checked < budget {
+            ids = verified;
+        }
     }
     if indexable(unit) && !nul.is_empty() && ids.len() <= cap {
         let seen: HashSet<_> = ids.iter().copied().collect();
@@ -255,6 +284,32 @@ mod tests {
         let long = "abc ".repeat(MAX_CHUNKS + 1);
         assert_eq!(query_units(long.trim(), true), [(long.trim(), false)]);
         assert!(query_units(long.trim(), false).is_empty());
+    }
+
+    #[tokio::test]
+    async fn overflowing_whole_phrase_counts_boundary_matches() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .unwrap();
+        let conn = db.connect().unwrap();
+        conn.execute_batch(
+            "create table memories (content text);
+             create virtual table memories_fts using fts5(content, tokenize='trigram');
+             insert into memories values ('--flags'), ('x--flag'), ('--flags'), ('(--flag)');
+             insert into memories_fts (rowid, content) select rowid, content from memories;",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            probe(&conn, "--flag", &[], 2, false).await.unwrap().len(),
+            3
+        );
+        assert_eq!(probe(&conn, "--flag", &[], 2, true).await.unwrap(), [4]);
+        assert_eq!(
+            probe(&conn, "--flags", &[], 1, true).await.unwrap().len(),
+            2
+        );
     }
 
     #[test]
