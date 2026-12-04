@@ -5,7 +5,7 @@ use crate::db::types::{
     PathStep, TraverseResult,
 };
 
-/// Renders semantic search results as compact blocks with literal prose.
+/// Renders search results as compact blocks with literal prose.
 pub(crate) fn render_search_results(results: &[(Memory, f64)], include_content: bool) -> String {
     if results.is_empty() {
         return "memories: 0".to_owned();
@@ -83,7 +83,7 @@ pub(crate) fn compact_list_json(memories: &[CompactMemory]) -> serde_json::Value
     )
 }
 
-/// Converts semantic results into JSON while honoring content selection.
+/// Converts search results into JSON while honoring content selection.
 pub(crate) fn search_json(results: &[(Memory, f64)], include_content: bool) -> serde_json::Value {
     serde_json::Value::Array(
         results

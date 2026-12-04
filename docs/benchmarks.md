@@ -124,8 +124,8 @@ placed after repeated unrelated context. Each query has one relevant memory.
 
 Recall@1 and recall@3 report how often that memory appears in the first one or
 three results. MRR is its mean reciprocal rank. The cosine margin is the mean
-relevant-memory score minus the strongest non-relevant score. Quality scores use
-raw cosine ranking, without MemLite's database retrieval or keyword rerank.
+relevant-memory score minus the strongest non-relevant score. The benchmark
+ranks memories by cosine similarity without running MemLite search.
 
 Criterion measures one short query and a batch of 32 short memories, with ten
 samples, a two-second warmup, and a ten-second measurement target. Model loading

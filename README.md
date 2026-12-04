@@ -45,8 +45,9 @@ So, voilà! I hope you’ll find it useful and enjoyable.
 ## Features
 
 - **Local-only**: SQLite storage and on-device ONNX embeddings
-- **Semantic search**: DiskANN retrieval plus keyword reranking; exact cosine
-  scan with metadata filters
+- **Hybrid search**: combines semantic similarity with literal text matches.
+  A trigram index can find text matches that vector search misses. With
+  metadata filters, an exact cosine scan replaces DiskANN.
 - **Knowledge graph**: directed relations, neighbors, traversal, shortest paths,
   hubs, and statistics
 - **Confidence and decay**: per-memory trust scores, optional time decay, and

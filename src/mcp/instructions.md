@@ -31,7 +31,7 @@ Call `memory_tags` first; reuse tags. Then `memory_search` for same concept. Dis
 
 ### Searching vs listing
 
-`memory_search`: semantic, age-agnostic, compact by default. Fetch selected full records with `memory_list(ids=[...])`. `memory_list` without `ids`: newest first. Need compact blocks? Pass `include_content: false`.
+`memory_search`: meaning + text matches, no recency boost, compact by default. Fetch selected full records with `memory_list(ids=[...])`. `memory_list` without `ids`: newest first. Need compact blocks? Pass `include_content: false`.
 
 ### Graph navigation
 
@@ -47,8 +47,9 @@ Graph rows: identifiers + one-line selection signals, not full memories. Fetch c
 
 ### How `memory_search` ranks
 
-Cosine rank + rare phrase and term matches in content. Check word boundaries.
-Exact match helps; not always first. Distances may be out of order.
+Cosine rank + rare phrase and term matches in content.
+Search checks word boundaries. Literal match can help; not always first.
+Distances may be out of order.
 Same filters and cutoffs for both: `max_distance: 0.4` keeps distance <=0.4;
 `min_confidence: 0.8` keeps confidence >=0.8 after decay.
 Missing result? Raise `limit`, relax filters, or search literal alone.

@@ -148,7 +148,7 @@ impl MemServer {
         tool_ok(serde_json::json!({ "ids": ids }))
     }
 
-    /// Embeds `query` and ranks literal content matches before semantic results.
+    /// Embeds `query` and combines cosine rank with verified text matches.
     ///
     /// Skips embedding entirely when no DB file exists yet.
     #[tool(

@@ -55,7 +55,7 @@ pub(crate) struct ToolArgs {
 enum ToolCommand {
     /// Stores one memory.
     Store(StoreArgs),
-    /// Searches memories by semantic similarity.
+    /// Searches memories by meaning and literal text.
     Search(SearchArgs),
     /// Lists memories newest first.
     List(ListArgs),
