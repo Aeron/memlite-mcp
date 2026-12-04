@@ -86,3 +86,7 @@ harness = false
 [[bench]]
 name = "embedding_models"
 harness = false
+
+[[bench]]
+name = "search_replay"
+harness = false
