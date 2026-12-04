@@ -152,7 +152,7 @@ impl MemServer {
     ///
     /// Skips embedding entirely when no DB file exists yet.
     #[tool(
-        description = "Search before investigation, debugging, or implementation. Literal matches of the full query come first. For semantic results, cosine picks candidates; keyword overlap ranks; cosine breaks ties. Distances may be out of order. Pre-ranking cutoffs (optional): `max_distance`, `min_confidence`. Distance: <0.15 likely same concept; 0.15 to <0.40 related; 0.40-0.70 weak; >0.70 unrelated. `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use. Compact blocks with summary by default. `include_content=true`: full context and content, no summary."
+        description = "Search before investigation, debugging, or implementation. Combines cosine rank with rare, verified phrase and term matches in content. Literal matches need not come first. Distances may be out of order. Pre-ranking cutoffs (optional): `max_distance`, `min_confidence`. Distance: <0.15 likely same concept; 0.15 to <0.40 related; 0.40-0.70 weak; >0.70 unrelated. `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use. Compact blocks with summary by default. `include_content=true`: full context and content, no summary."
     )]
     async fn memory_search(
         &self,

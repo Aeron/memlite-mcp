@@ -9,6 +9,90 @@ Apple M1 Max with 10 cores and 64 GiB RAM, macOS 27.2 arm64, and Rust 1.99.1.
 All four models were cached before the run. Timings are Criterion's central
 estimates from one run, not fixed performance guarantees.
 
+## Hybrid search replay
+
+The [search replay](../benches/search_replay.md) runs three builds against
+copies of the same database. The semantic baseline ranks cosine candidates by
+word overlap. The literal-first build puts full-query text matches first. Hybrid
+search combines cosine rank with text rank. The 234-record fixture has 31 labeled
+queries. The replay tests limits of 1, 3, 10, and 100 with an exact cosine scan
+forced by a shared tag and with unfiltered DiskANN.
+
+### Ranking results
+
+The table gives Recall@10, top-three hit rate, and mean reciprocal rank at 10
+(MRR@10), in that order. Each cell compares the semantic baseline with hybrid
+search using filtered exact cosine. With DiskANN, hybrid search also kept the
+baseline's top-three and top-ten semantic hits and found the same lexical targets
+as the exact scan.
+
+| Class | `bge-small-en-v1.5` | `bge-m3` |
+|---|---|---|
+| Paraphrase | 1.00 / 1.00 / 1.000 unchanged | 1.00 / 1.00 / 1.000 unchanged |
+| Cross-lingual | 0.50 / 0.25 / 0.278 to 0.75 / 0.25 / 0.311 | 1.00 / 0.50 / 0.348 to 1.00 / 1.00 / 0.708 |
+| Long-context paraphrase | 0 / 0 / 0 to 1.00 / 1.00 / 0.444 | 0 / 0 / 0 to 1.00 / 1.00 / 0.500 |
+| Collision below limit | 1.00 / 1.00 / 1.000 unchanged | 1.00 / 1.00 / 1.000 unchanged |
+| Collision above limit | 1.00 / 1.00 / 1.000 unchanged | 1.00 / 1.00 / 0.500 unchanged |
+| Pasted literal | 0.20 / 0 / 0.037 to 1.00 / 1.00 / 0.650 | 0.20 / 0.10 / 0.117 to 1.00 / 1.00 / 0.600 |
+| Prose with a literal | 0 / 0 / 0 to 1.00 / 0.50 / 0.333 | 0 / 0 / 0 to 1.00 / 0.50 / 0.333 |
+| Rare keyword | 0 / 0 / 0 to 1.00 / 1.00 / 0.500 | 0 / 0 / 0 to 1.00 / 1.00 / 0.500 |
+| Detail beyond embedding window | 0 / 0 / 0 to 1.00 / 0 / 0.250 | 0 / 0 / 0 to 1.00 / 0 / 0.250 |
+| Short query | 0 / 0 / 0 to 1.00 / 1.00 / 0.833 | 0 / 0 / 0 to 1.00 / 1.00 / 0.667 |
+| Embedded NUL literal | 0 / 0 / 0 to 1.00 / 1.00 / 0.500 | 1.00 / 1.00 / 1.000 unchanged |
+
+Hybrid search uses reciprocal rank fusion with an offset of 60. A result can
+score in either ranking or in both. The text ranking adds weights for verified
+matches. Each weight is `ln((C + 1) / df)`, where `df` is the document frequency
+from the text lookup and `C` is the candidate cap.
+
+At higher gains, the distance-boost prototype ranked the topic collision
+answers lower with `bge-m3`. The reserved-slot variant needed those gains to
+find answers to prose queries, and it still missed one of two. The literal-first
+build put every pasted literal first, but missed both prose lookups and pushed
+the token refresh answer out of the top 10. Hybrid search put both collision
+answers in the top two on both models.
+
+With `bge-small-en-v1.5`, one cross-lingual answer still missed the top 10. A
+pasted literal found at limit 10 did not always appear at limit 1. The replay
+also checked metadata filters, both score cutoffs, duplicate results, and
+consistent cosine distances. On a copy of a 322-row project database, all three
+builds found the expected memory at rank 3 for a bare issue identifier with the
+default limit.
+
+### Release build timings
+
+The December 4, 2026 run used an Apple M1 Max, macOS 27.2 arm64, Rust 1.92,
+and a cached `bge-small-en-v1.5` model. Each cell gives the median and
+nearest-rank p95 in milliseconds over 25 calls to a running `memlite serve`
+process. All builds used the same stored embeddings at each size.
+
+| Rows | Query | Semantic baseline | Literal-first | Hybrid |
+|---:|---|---:|---:|---:|
+| 1,000 | No match | 16.12 / 16.96 | 16.80 / 17.90 | 17.27 / 20.25 |
+| 1,000 | Common match | 15.09 / 16.25 | 13.14 / 13.73 | 16.09 / 18.11 |
+| 1,000 | Two characters | 12.76 / 13.22 | 14.53 / 15.35 | 14.59 / 16.25 |
+| 1,000 | Long paste | 202.18 / 209.42 | 253.64 / 262.94 | 207.16 / 210.38 |
+| 1,000 | Filtered | 11.51 / 11.77 | 12.58 / 12.98 | 12.16 / 12.38 |
+| 10,000 | No match | 18.60 / 20.55 | 19.65 / 21.46 | 20.36 / 21.92 |
+| 10,000 | Common match | 17.78 / 20.80 | 37.42 / 39.49 | 19.04 / 21.09 |
+| 10,000 | Two characters | 14.31 / 19.27 | 23.07 / 28.30 | 22.88 / 25.23 |
+| 10,000 | Long paste | 204.35 / 207.53 | 295.76 / 304.76 | 210.24 / 212.03 |
+| 10,000 | Filtered | 13.41 / 13.62 | 16.56 / 16.83 | 14.33 / 14.95 |
+
+At both sizes, median times for no-match, common-match, and filtered queries
+were within 10% of the semantic baseline. The two-character query needs a
+content scan. At 10,000 rows its median rose from 14.31 ms to 22.88 ms. For long
+pastes, search looks up a short prefix in the trigram index and checks the full
+query against a limited number of candidates. Filtered search skips the second
+fetch if the cosine scan already covered every eligible row.
+
+After backfill, the two indexed builds had identical database sizes. Compared
+with schema 1, they were about 0.8% larger at 1,000 rows and 0.6% larger at 10,000.
+At 10,000 rows, the first `tool stats` call took about 711 ms in both indexed
+builds, the median of five runs. For a 3 KiB memory, the two median and p95 store
+timings were 205.65 / 230.88 ms and 208.92 / 238.02 ms over 25 alternating
+calls. Hybrid uses the existing trigram index and reuses stored embeddings.
+
 ## Embedding models
 
 Source: [embedding_models.rs](../benches/embedding_models.rs). The suite compares

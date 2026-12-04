@@ -121,9 +121,9 @@ memlite tool store <content> --memory-type <type> --summary <summary> [options]
 
 #### `tool search`
 
-Ranks literal matches of the full query before semantic results. Wraps
-[`memory_search`](tools.md#memory_search). Quote shell-sensitive text, for
-example `memlite tool search 'owner/repo#123'`.
+Uses the same ranking as [`memory_search`](tools.md#memory_search), which
+combines semantic similarity with rare text matches. Quote literal queries that
+contain shell metacharacters, for example `memlite tool search 'owner/repo#123'`.
 
 ```
 memlite tool search <query> [options]

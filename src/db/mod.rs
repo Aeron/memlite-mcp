@@ -1,5 +1,4 @@
 mod helpers;
-#[cfg(feature = "search-experiment")]
 mod hybrid;
 mod migrations;
 pub(crate) mod options;

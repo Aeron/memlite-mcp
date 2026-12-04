@@ -47,7 +47,12 @@ Graph rows: identifiers + one-line selection signals, not full memories. Fetch c
 
 ### How `memory_search` ranks
 
-Full query in content? Literal matches first by cosine distance. Punctuation matters. Then semantic matches: cosine picks pool, keyword overlap ranks, cosine breaks ties. Distances may be out of order. Filters and cutoffs apply to both: `max_distance: 0.4` requires distance <=0.4; `min_confidence: 0.8` requires confidence >=0.8 after decay. Result missing? Relax filters, then rephrase. High similarity not proof of duplicate or truth.
+Cosine rank + rare phrase and term matches in content. Check word boundaries.
+Exact match helps; not always first. Distances may be out of order.
+Same filters and cutoffs for both: `max_distance: 0.4` keeps distance <=0.4;
+`min_confidence: 0.8` keeps confidence >=0.8 after decay.
+Missing result? Raise `limit`, relax filters, or search literal alone.
+High similarity not proof of duplicate or truth.
 
 ### Distance scores
 

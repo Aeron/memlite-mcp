@@ -61,23 +61,25 @@ Each item accepts the following fields.
 
 ## memory_search
 
-Search ranks literal matches of the full query in stored content first, ordered
-by cosine distance. It trims outer query whitespace and ignores ASCII case.
-Punctuation and internal whitespace must match; letters, numbers, and `_`
-cannot touch either end. For example, `ABC-123` does not get a literal match
-from `ABC 123` or `ABC-1230`, and `#123` does not get one from `owner/repo#123`.
+Without metadata filters, search uses DiskANN to find candidates by cosine
+similarity. With filters, it scans the eligible memories and computes exact
+cosine distances. A trigram index can find text matches outside the cosine
+list. Search combines both rankings and gives rare matches more weight in the
+text ranking. Results follow cosine order when no text matches contribute.
 
-Search fills remaining slots with semantic results, without duplicates. It
-selects those candidates by cosine similarity and ranks them by whole-word
-overlap, with cosine distance breaking ties. Without metadata filters, it
-uses the DiskANN vector index. With metadata filters, it uses an exact cosine
-scan. Both literal and semantic candidates must match the filters.
+Search trims outer whitespace, ignores ASCII case, and checks word boundaries.
+For full-query matches, punctuation and internal whitespace must match. For
+example, `ABC-123` does not match `ABC 123` or `ABC-1230`, and `#123` does not
+match `owner/repo#123`. If the query has 16 or fewer whitespace-separated terms,
+search also checks individual terms. It may retry a term without surrounding
+punctuation. Common matches and phrases that take too many checks to verify do
+not affect the text ranking. If you miss a result, try the literal alone or
+raise `limit`.
 
-Lower `distance` values indicate closer cosine matches, but results need not
-follow distance order after word-overlap ranking. Optional score cutoffs apply
-to unrounded values in the candidate pool before reranking and the final
-`limit`. The pool is up to `limit * 4` candidates (max 400). Search does not
-fetch extra candidates to replace those that fail the cutoffs.
+Lower `distance` means a closer cosine match, even when results appear out of
+distance order. Search applies the same metadata filters and score cutoffs to
+both candidate lists before ranking. Each list holds at most four times
+`limit`, capped at 400. Each memory appears at most once.
 
 Results include rounded `distance` and `effective_confidence`, RFC 3339
 timestamps, folded relations, and an optional compact `freshness` warning.

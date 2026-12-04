@@ -227,57 +227,6 @@ pub(super) fn contains_literal_phrase(content: &str, literal: &str) -> bool {
     false
 }
 
-/// Tokenises a text string into a deduplicated set of lowercase alphanumeric words (length >= 2).
-fn word_set(text: &str) -> HashSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter_map(|w| {
-            let w = w.to_lowercase();
-            if w.len() >= 2 { Some(w) } else { None }
-        })
-        .collect()
-}
-
-/// Re-ranks candidates by whole-word overlap between the query and each memory's content.
-///
-/// Splits both query and content into deduplicated word sets so duplicate query words
-/// do not inflate the score and substring matches (e.g. "is" inside "this") are excluded.
-/// Sorts by overlap fraction descending, breaking ties by cosine distance ascending.
-/// Truncates to `limit`. When the query has no usable words the original order is kept.
-pub(super) fn rerank_by_overlap(
-    query: &str,
-    mut candidates: Vec<(Memory, f64)>,
-    limit: usize,
-) -> Vec<(Memory, f64)> {
-    if limit == 0 {
-        return Vec::new();
-    }
-    let query_words = word_set(query);
-    if query_words.is_empty() {
-        candidates.truncate(limit);
-        return candidates;
-    }
-    let mut scored: Vec<(Memory, f64, f64)> = candidates
-        .into_iter()
-        .map(|(m, dist)| {
-            let content_words = word_set(&m.content);
-            let hits = query_words
-                .iter()
-                .filter(|w| content_words.contains(*w))
-                .count();
-            let overlap = hits as f64 / query_words.len() as f64;
-            (m, dist, overlap)
-        })
-        .collect();
-    // Higher overlap first; lower cosine distance as tiebreaker
-    scored.sort_by(|a, b| {
-        b.2.partial_cmp(&a.2)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-    });
-    scored.truncate(limit);
-    scored.into_iter().map(|(m, dist, _)| (m, dist)).collect()
-}
-
 /// Serialises tags after dropping empty and whitespace-only values.
 pub(super) fn tags_to_json(tags: &[String]) -> Result<String> {
     let mut seen = HashSet::new();
@@ -315,8 +264,7 @@ pub(super) fn unix_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{floats_to_blob, rerank_by_overlap, tags_to_json};
-    use crate::db::types::{Memory, MemoryAttrs};
+    use super::{floats_to_blob, tags_to_json};
 
     #[test]
     fn floats_to_blob_empty() {
@@ -343,66 +291,5 @@ mod tests {
             "rust".to_owned(),
         ];
         assert_eq!(tags_to_json(&tags).unwrap(), r#"["rust"]"#);
-    }
-
-    #[test]
-    fn rerank_empty_query_preserves_cosine_order() {
-        let make = |content: &str, dist: f64| -> (Memory, f64) {
-            (
-                Memory {
-                    id: 1,
-                    content: content.to_owned(),
-                    summary: "summary".to_owned(),
-                    tags: vec![],
-                    created_at: 0,
-                    updated_at: 0,
-                    context: None,
-                    confidence: 1.0,
-                    decay_rate: 0.0,
-                    last_seen_at: 0,
-                    memory_type: None,
-                    attrs: MemoryAttrs::default(),
-                    relations: std::collections::BTreeMap::new(),
-                    refs: vec![],
-                },
-                dist,
-            )
-        };
-        let candidates = vec![make("a", 0.1), make("b", 0.5), make("c", 0.9)];
-        let ranked = rerank_by_overlap("", candidates, 3);
-        assert_eq!(ranked[0].0.content, "a");
-        assert_eq!(ranked[1].0.content, "b");
-        assert_eq!(ranked[2].0.content, "c");
-    }
-
-    #[test]
-    fn rerank_overlap_beats_distance() {
-        let make = |content: &str, dist: f64| -> (Memory, f64) {
-            (
-                Memory {
-                    id: 1,
-                    content: content.to_owned(),
-                    summary: "summary".to_owned(),
-                    tags: vec![],
-                    created_at: 0,
-                    updated_at: 0,
-                    context: None,
-                    confidence: 1.0,
-                    decay_rate: 0.0,
-                    last_seen_at: 0,
-                    memory_type: None,
-                    attrs: MemoryAttrs::default(),
-                    relations: std::collections::BTreeMap::new(),
-                    refs: vec![],
-                },
-                dist,
-            )
-        };
-        // "rust tips" is farther (dist 0.9) but has two-word overlap.
-        // "python docs" is closer (dist 0.1) but has no overlap
-        let candidates = vec![make("python docs", 0.1), make("rust tips guide", 0.9)];
-        let ranked = rerank_by_overlap("rust tips", candidates, 2);
-        assert_eq!(ranked[0].0.content, "rust tips guide");
-        assert_eq!(ranked[1].0.content, "python docs");
     }
 }

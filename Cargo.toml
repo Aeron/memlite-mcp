@@ -12,9 +12,6 @@ readme = "README.md"
 repository = "https://github.com/Aeron/memlite-mcp"
 include = ["/src/**/*", "/docs/**/*.md", "/build.rs", "/LICENSE", "/README.md"]
 
-[features]
-search-experiment = []
-
 [dependencies]
 # MCP server: official Rust SDK with stdio transport and tool macros
 rmcp = { version = "3.12.0", features = ["client", "server", "transport-io", "macros", "schemars"] }

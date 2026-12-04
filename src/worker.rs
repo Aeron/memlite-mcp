@@ -28,7 +28,7 @@ use crate::{
 };
 
 // Bumping when tool schemas or behavior cannot be served safely by an older worker
-const WORKER_PROTOCOL: u32 = 3;
+const WORKER_PROTOCOL: u32 = 4;
 const RESTART_PEERS: &str = "; restart all MemLite peers with the same version";
 const MAX_HANDSHAKE_BYTES: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -695,7 +695,7 @@ mod tests {
         let project = tempdir().unwrap();
         let db_dir = tempdir().unwrap();
         let request = Handshake {
-            protocol: 2,
+            protocol: WORKER_PROTOCOL - 1,
             project: spec(project.path(), db_dir.path()),
         };
         let (mut client, server) = UnixStream::pair().unwrap();
@@ -704,8 +704,10 @@ mod tests {
 
         write_frame(&mut client, &request).await.unwrap();
         let response: HandshakeResponse = read_frame(&mut client).await.unwrap();
-        let expected =
-            format!("protocol mismatch: worker {WORKER_PROTOCOL}, client 2{RESTART_PEERS}");
+        let expected = format!(
+            "protocol mismatch: worker {WORKER_PROTOCOL}, client {}{RESTART_PEERS}",
+            request.protocol
+        );
 
         assert_eq!(response.error.as_deref(), Some(expected.as_str()));
         serving.await.unwrap().unwrap();
@@ -725,7 +727,8 @@ mod tests {
                 &mut stream,
                 &HandshakeResponse {
                     error: Some(format!(
-                        "protocol mismatch: worker 2, client {}",
+                        "protocol mismatch: worker {}, client {}{RESTART_PEERS}",
+                        WORKER_PROTOCOL - 1,
                         request.protocol
                     )),
                 },

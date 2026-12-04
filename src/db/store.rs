@@ -8,10 +8,10 @@ use libsql::{Builder, Connection, Database, OpenFlags, Value};
 use tokio::sync::Mutex;
 
 use super::helpers::{
-    build_where, clamp_finite, contains_literal_phrase, fetch_memory_summaries_by_ids,
-    floats_to_blob, parse_compact_memory_row, parse_memory_row, relations_to_json,
-    rerank_by_overlap, tags_to_json, unix_secs,
+    build_where, clamp_finite, fetch_memory_summaries_by_ids, floats_to_blob,
+    parse_compact_memory_row, parse_memory_row, relations_to_json, tags_to_json, unix_secs,
 };
+use super::hybrid;
 #[cfg(test)]
 use super::options::InsertOptions;
 use super::options::{FilterOptions, SearchCutoffs, UpdateOptions};
@@ -247,11 +247,9 @@ impl MemoryStore {
         Ok(ids)
     }
 
-    /// Ranks literal phrases by cosine distance, then semantic matches by word overlap.
+    /// Fuses bounded cosine and trigram candidate ranks on one read snapshot.
     ///
-    /// Fetches up to `limit * 4` semantic candidates (capped at 400), using a cosine
-    /// scan with metadata filters and the vector index otherwise. Applies the same
-    /// metadata filters and score cutoffs to literal and semantic candidates.
+    /// Applies the same metadata filters and score cutoffs to both candidate pools.
     pub async fn search(
         &self,
         query_text: &str,
@@ -274,75 +272,31 @@ impl MemoryStore {
         let limit = limit as usize;
         let mut params = vec![Value::Blob(floats_to_blob(query_embedding))];
         let where_sql = build_where(&filter, &mut params)?;
-        let literal = query_text.trim().to_ascii_lowercase();
         let conn = self.read_transaction().await?;
-
-        #[cfg(feature = "search-experiment")]
-        let experiment = super::hybrid::Experiment::from_env()?;
-        #[cfg(feature = "search-experiment")]
-        let legacy = experiment.is_none();
-        #[cfg(not(feature = "search-experiment"))]
-        let legacy = true;
-
-        // Looking beyond the vector pool while keeping both reads on the same snapshot
-        let mut exact = Vec::new();
-        if legacy && !literal.is_empty() {
-            let conjunction = if where_sql.is_empty() { "where" } else { "and" };
-            let mut literal_params = params.clone();
-            // Scanning short queries that do not produce trigrams, or NUL queries FTS cannot parse
-            let fts = if literal.chars().nth(2).is_some() && !literal.contains('\0') {
-                literal_params.push(Value::Text(format!("\"{}\"", literal.replace('"', "\"\""))));
-                "m.rowid in (
-                    select rowid from memories_fts where memories_fts match ?
-                    union all
-                    select id from memories indexed by memories_nul_idx where instr(content, char(0)) > 0
-                 ) and"
-            } else {
-                ""
-            };
-            literal_params.push(Value::Text(literal.clone()));
-            let sql = format!(
-                "{SELECT_RESULT} from memories m {where_sql}
-                 {conjunction} {fts} instr(lower(m.content), ?) > 0 and m.embedding is not null
-                 order by dist asc, m.rowid asc"
-            );
-            exact = Self::read_search_results(
-                &conn,
-                &sql,
-                literal_params,
-                &cutoffs,
-                limit,
-                Some(&literal),
-            )
-            .await?;
-            if exact.len() == limit {
-                return Ok(exact);
-            }
-        }
-
-        // Keeping semantic pool and ranking unchanged apart from literal matches
         let candidate_limit = limit.saturating_mul(4).min(400);
-        #[cfg(feature = "search-experiment")]
-        let mut lexical_params = params.clone();
-        params.push(Value::Integer(candidate_limit as i64));
+
+        // Retrieving the cosine pool before admitting additional lexical candidates
+        let mut vector_params = params.clone();
+        vector_params.push(Value::Integer(candidate_limit as i64));
         let sql = if where_sql.is_empty() {
             format!(
                 "{SELECT_RESULT}
                  from vector_top_k('{VECTOR_INDEX_NAME}', ?1, ?2) as v
                  join memories m on m.rowid = v.id
-                 order by dist asc"
+                 order by dist asc, m.rowid asc"
             )
         } else {
-            format!("{SELECT_RESULT} from memories m {where_sql} order by dist asc limit ?")
+            format!(
+                "{SELECT_RESULT} from memories m {where_sql} order by dist asc, m.rowid asc limit ?"
+            )
         };
-        let mut candidates =
-            Self::read_search_results(&conn, &sql, params, &cutoffs, candidate_limit, None).await?;
-        #[cfg(feature = "search-experiment")]
-        if let Some(experiment) = experiment {
-            let units = experiment
-                .lexicon(&conn, query_text, candidate_limit)
-                .await?;
-            let vector_count = candidates.len();
+        let (mut candidates, scanned) =
+            Self::read_search_results(&conn, &sql, vector_params, &cutoffs).await?;
+        let vector_count = candidates.len();
+        let units = hybrid::lexicon(&conn, query_text, candidate_limit).await?;
+
+        // Skipping another metadata scan when exact cosine already covered all eligible rows
+        if !units.is_empty() && (where_sql.is_empty() || scanned == candidate_limit) {
             let mut seen: HashSet<_> = candidates.iter().map(|(memory, _)| memory.id).collect();
             let ids: Vec<_> = units
                 .iter()
@@ -352,66 +306,48 @@ impl MemoryStore {
                 .collect();
             if !ids.is_empty() {
                 let conjunction = if where_sql.is_empty() { "where" } else { "and" };
-                lexical_params.push(Value::Text(serde_json::to_string(&ids)?));
+                params.push(Value::Text(serde_json::to_string(&ids)?));
                 let sql = format!(
                     "{SELECT_RESULT} from memories m {where_sql}
                      {conjunction} m.rowid in (select value from json_each(?)) and m.embedding is not null
                      order by dist asc, m.rowid asc"
                 );
                 candidates.extend(
-                    Self::read_search_results(
-                        &conn,
-                        &sql,
-                        lexical_params,
-                        &cutoffs,
-                        candidate_limit,
-                        None,
-                    )
-                    .await?,
+                    Self::read_search_results(&conn, &sql, params, &cutoffs)
+                        .await?
+                        .0,
                 );
             }
-            return Ok(experiment.rank(candidates, vector_count, &units, limit));
         }
-        if !exact.is_empty() {
-            let exact_ids: HashSet<_> = exact.iter().map(|(memory, _)| memory.id).collect();
-            candidates.retain(|(memory, _)| !exact_ids.contains(&memory.id));
-        }
-        let remaining = limit - exact.len();
-        exact.extend(rerank_by_overlap(query_text, candidates, remaining));
-        Ok(exact)
+        Ok(hybrid::rank(candidates, vector_count, &units, limit))
     }
 
-    /// Reads sorted candidates until the limit or distance cutoff is reached.
+    /// Reads distance-sorted candidates and counts rows within the distance cutoff.
     async fn read_search_results(
         conn: &Connection,
         sql: &str,
         params: Vec<Value>,
         cutoffs: &SearchCutoffs,
-        limit: usize,
-        literal: Option<&str>,
-    ) -> Result<Vec<(Memory, f64)>> {
+    ) -> Result<(Vec<(Memory, f64)>, usize)> {
         let mut rows = conn.query(sql, libsql::params_from_iter(params)).await?;
 
         let mut results = Vec::new();
-        while results.len() < limit
-            && let Some(row) = rows.next().await?
-        {
+        let mut scanned = 0;
+        while let Some(row) = rows.next().await? {
             let dist: f64 = row.get(14)?;
             if cutoffs.max_distance.is_some_and(|max| dist > max) {
                 break;
             }
+            scanned += 1;
             let memory = parse_memory_row(&row)?;
             if cutoffs
                 .min_confidence
                 .is_none_or(|min| memory.effective_confidence() >= min)
-                && literal.is_none_or(|literal| {
-                    contains_literal_phrase(&memory.content.to_ascii_lowercase(), literal)
-                })
             {
                 results.push((memory, dist));
             }
         }
-        Ok(results)
+        Ok((results, scanned))
     }
 
     /// Returns memories ordered by creation time, newest first.
@@ -2185,10 +2121,10 @@ mod tests {
             .await
             .unwrap();
 
-        // Empty query: no word-overlap re-ranking, pure cosine order preserved
+        // Checking pure cosine order when no lexical unit matches
         let results = store
             .search(
-                "",
+                "unmatched query",
                 &V1,
                 FilterOptions::default(),
                 2,
@@ -2209,39 +2145,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_reranks_by_word_overlap() {
+    async fn search_keeps_semantic_answer_ahead_of_distant_verbatim_mentions() {
         let (store, _tmp) = fresh().await;
-        // V1 is closer to the query vector but the content doesn't match the query words.
-        // V2 has matching content and should rank first after re-ranking
-        store
-            .insert("unrelated content", &V1, InsertOptions::default())
-            .await
-            .unwrap();
-        let id2 = store
+        let tags = ["in-scope".to_owned()];
+        let opts = || InsertOptions {
+            tags: &tags,
+            ..Default::default()
+        };
+        let answer = store
             .insert(
-                "rust language for programming",
-                &V2,
-                InsertOptions::default(),
+                "Refresh the auth token under a single-flight lock",
+                &V1,
+                opts(),
             )
             .await
             .unwrap();
-
-        // Query vector identical to V1 (so cosine order would put the first item first),
-        // but query text matches the second item
+        // Filling the vector pool with closer rows while keeping 16 literal mentions in range for FTS
+        for _ in 0..40 {
+            store
+                .insert("Other implementation notes", &[0.8, 0.6], opts())
+                .await
+                .unwrap();
+        }
+        for _ in 0..16 {
+            store
+                .insert("Unanswered request: token refresh", &V2, opts())
+                .await
+                .unwrap();
+        }
         let results = store
             .search(
-                "rust programming",
+                "token refresh",
                 &V1,
-                FilterOptions::default(),
-                2,
+                FilterOptions {
+                    tags: Some(&tags),
+                    ..Default::default()
+                },
+                10,
                 SearchCutoffs::default(),
             )
             .await
             .unwrap();
-        assert_eq!(results.len(), 2);
-        assert_eq!(
-            results[0].0.id, id2,
-            "word-overlap re-rank should put the matching item first"
+        assert_eq!(results[0].0.id, answer);
+        assert!(
+            results
+                .iter()
+                .any(|(memory, _)| memory.content.contains("token refresh"))
         );
     }
 
@@ -2295,8 +2244,13 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                assert_eq!((results[0].0.id, results[0].1), (id, 1.0), "{phrase}");
-                assert_eq!(results[0].0.content, content);
+                let (found, distance) = results
+                    .iter()
+                    .take(3)
+                    .find(|(memory, _)| memory.id == id)
+                    .unwrap_or_else(|| panic!("{phrase} did not reach the top three"));
+                assert_eq!(*distance, 1.0);
+                assert_eq!(found.content, content);
                 assert!(results.len() <= 10);
             }
         }
@@ -2391,9 +2345,9 @@ mod tests {
 
         // Checking each cutoff alone and both inclusive boundaries together
         for (max_distance, min_confidence, expected) in [
-            (None, None, &[far, decayed][..]),
-            (Some(0.0), None, &[decayed, close]),
-            (None, Some(0.8), &[far, close]),
+            (None, None, &[close, far][..]),
+            (Some(0.0), None, &[close, decayed]),
+            (None, Some(0.8), &[close, far]),
             (Some(0.0), Some(0.8), &[close]),
             (Some(0.0), Some(1.0), &[]),
         ] {
