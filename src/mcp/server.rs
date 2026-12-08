@@ -27,7 +27,6 @@ const INSTRUCTIONS: &str = include_str!("instructions.md");
 pub struct MemServer {
     project: Arc<ProjectHandle>,
 
-    #[allow(dead_code)]
     tool_router: ToolRouter<MemServer>,
 }
 
@@ -504,7 +503,7 @@ impl MemServer {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for MemServer {
     fn get_info(&self) -> ServerConfig {
         server_info()
