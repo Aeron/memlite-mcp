@@ -8,17 +8,18 @@ List/search outputs: literal block text. Other structured outputs: TOON v4.1. In
 
 ## Workflow
 
-### Before investigating
+### Before work
 
-Call `memory_search` before investigation, debugging, implementation. Query by symptom, error, component, concept, or known trap. Recall fixes and decisions; avoid dead ends.
+Call `memory_search` before investigation, debugging, implementation, evaluation, audit, or review. Query by component, option, symptom, error, concept, or known trap. Recall prior findings, decisions, facts, constraints, and bug fixes. Check against current evidence.
 
 ### After completing work
 
-Store what saves future effort before finishing. Don't wait for ask:
+Store what saves future effort before finishing, even with no code changes. Don't wait for ask:
 
+- Finding: evaluation, audit, or review result; record scope, evidence, uncertainty
 - Decision: what chosen, what rejected, why
 - Non-obvious fact: known limitation/trap, quirk, undocumented behavior, workaround, env detail
-- Bug diagnosed: root cause + fix, not only symptom
+- Confirmed bug: root cause, fix if known; not only symptom
 - Constraint: what rules out or shapes future approaches
 - User preference or project convention: naming, tooling, process
 - Significant research: reusable knowledge, comparisons, conclusions; type follows result
@@ -27,7 +28,7 @@ Skip plain mechanical steps (e.g., "ran tests"). Test: future session benefit wi
 
 ### Before storing
 
-Call `memory_tags` first; reuse tags. Then `memory_search` for same concept. Distance <0.15? Fetch full record. Update only if same fact or decision. Same topic not enough.
+Call `memory_tags` first; reuse tags. Then `memory_search` for same concept. Distance <0.15? Fetch full record. Update only if same core finding, bug, fact, decision, or other record. Same topic not enough.
 
 ### Searching vs listing
 
@@ -152,7 +153,7 @@ Outgoing directed links: JSON object `{"<target_id>": "<kind>"}`. Target identif
 
 Revalidate without field changes: `memory_revalidate` with one or more `ids`.
 
-Same core fact or decision, details changed? Update: revised decision, partial fix, shifted constraint, new detail. Current work exposes stale memory? Update now.
+Same core record, details changed? Update: new evidence, revised decision, partial fix, shifted constraint. Current work exposes stale memory? Update now.
 
 Delete only if fully obsolete or factually wrong, nothing salvageable. Content update triggers re-embedding.
 

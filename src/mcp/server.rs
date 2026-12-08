@@ -67,7 +67,12 @@ impl MemServer {
     /// Embeds all items through one batched FastEmbed call. Returns identifiers in input order.
     /// Fails atomically: if any item is invalid or any insert fails, nothing is written.
     #[tool(
-        description = "Store 1-100 memories. One embedding batch request; atomic insert. TOON object: `ids` in input order. Store only what saves future effort. Call `memory_tags` to reuse tags, then `memory_search` for same concept. Distance <0.15? Fetch full record. Update only if same fact or decision."
+        description = "After work, store what saves future effort, even with no code changes: \
+            findings from evaluations, audits, or reviews (`finding`); decisions + why; non-obvious facts; \
+            confirmed bugs + cause/fix (`issue`); constraints, preferences, reusable research. \
+            Store 1-100 memories. One embedding batch request; atomic insert. TOON object: `ids` in input order. \
+            Call `memory_tags` to reuse tags, then `memory_search` for same concept. \
+            Distance <0.15? Fetch full record. Update only if same core record."
     )]
     async fn memory_store(
         &self,
@@ -151,7 +156,14 @@ impl MemServer {
     ///
     /// Skips embedding entirely when no DB file exists yet.
     #[tool(
-        description = "Search before investigation, debugging, or implementation. Combines cosine rank with rare, verified phrase and term matches in content. Literal matches need not come first. Distances may be out of order. Pre-ranking cutoffs (optional): `max_distance`, `min_confidence`. Distance: <0.15 likely same concept; 0.15 to <0.40 related; 0.40-0.70 weak; >0.70 unrelated. `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use. Compact blocks with summary by default. `include_content=true`: full context and content, no summary."
+        description = "Search before investigation, debugging, implementation, evaluation, audit, or review. \
+            Recall prior findings, decisions, facts, constraints, and bug fixes. Check against current evidence. \
+            Combines cosine rank with rare, verified phrase and term matches in content. \
+            Literal matches need not come first. Distances may be out of order. \
+            Pre-ranking cutoffs (optional): `max_distance`, `min_confidence`. \
+            Distance: <0.15 likely same concept; 0.15 to <0.40 related; 0.40-0.70 weak; >0.70 unrelated. \
+            `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use. \
+            Compact blocks with summary by default. `include_content=true`: full context and content, no summary."
     )]
     async fn memory_search(
         &self,
