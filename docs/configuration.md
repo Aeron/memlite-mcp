@@ -208,6 +208,10 @@ unload when no MCP session uses them.
 
 ## Embedding models
 
+Embeddings run locally. ONNX Runtime selects the execution backend automatically.
+On supported Macs, Core ML can run parts of the model, with the CPU handling
+operations Core ML does not support. Performance varies by model and workload.
+
 `--embedding-max-batch-size` sets a user cap. The effective inference batch
 size is the smaller of that value and the model tier cap. This limits
 batches passed to FastEmbed, not total process memory.
