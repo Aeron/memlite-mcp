@@ -20,9 +20,35 @@ env:
   RUST_BACKTRACE: short
 
 jobs:
+  verify-testing:
+    name: Verify tagged commit passed Testing
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify successful Testing run on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          run_url=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow testing.yml \
+            --branch main --event push --commit "$commit" --status success \
+            --limit 1 --json url --jq '.[].url')
+          if [ -z "$run_url" ]; then
+            echo "::error::No successful Testing run from a push to main for $commit."
+            exit 1
+          fi
+          echo "Verified Testing run: $run_url"
+
   build:
     name: Build and stage (${{ matrix.target }})
-    if: github.ref_type == 'tag'
+    needs: verify-testing
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -43,11 +69,10 @@ jobs:
         run: python3 .github/scripts/release.py "$RELEASE_TAG"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Test, build, and smoke-test archive
+      - name: Build and smoke-test archive
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          cargo test --locked --target "$TARGET"
           cargo build --release --locked --target "$TARGET"
           python3 .github/scripts/release.py "$RELEASE_TAG" --stage "$TARGET"
       - uses: actions/upload-artifact@v7

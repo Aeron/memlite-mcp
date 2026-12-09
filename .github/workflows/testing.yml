@@ -42,23 +42,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Test release checks
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         run: python3 -B -m unittest discover -s .github/scripts -v
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         run: cargo fmt --all -- --check
       - name: Lint
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Run tests
         run: cargo test --locked

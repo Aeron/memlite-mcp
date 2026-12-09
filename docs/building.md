@@ -74,9 +74,10 @@ Cargo. `just run` forwards them to MemLite.
 
 ## Releases
 
-Push a bare numeric tag matching `Cargo.toml`. The Release workflow publishes
-only after all three platform archives pass smoke and digest checks. Do not
-publish its draft by hand.
+Wait for the Testing run from a push to `main` to pass on the release commit,
+then push a bare numeric tag matching `Cargo.toml`. The Release workflow checks
+that exact commit before building and publishes only after all three platform
+archives pass smoke and digest checks. Do not publish its draft by hand.
 
 Use **Re-run failed jobs** to retry a failure. If staged artifacts have expired,
 rerun all jobs or dispatch the workflow on the tag (for example,
