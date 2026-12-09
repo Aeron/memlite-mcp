@@ -137,7 +137,7 @@ submit. Read and follow the [AI usage policy](AI_POLICY.md) before contributing.
 ## Acknowledgments
 
 - **[RMCP](https://github.com/modelcontextprotocol/rust-sdk)** by [Model Context
-  Protocol](https://github.com/modelcontextprotocol): the official Rust MCP SDK
+  Protocol](https://github.com/modelcontextprotocol): the official Rust MCP SDK (`mcp-name: io.github.Aeron/memlite-mcp`)
 - **[libSQL](https://github.com/tursodatabase/libsql)** by
   [Turso](https://github.com/tursodatabase): SQLite storage with native vector
   search
