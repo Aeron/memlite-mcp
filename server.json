@@ -8,13 +8,13 @@
     "source": "github",
     "id": "1468686143"
   },
-  "version": "1.2.1",
+  "version": "1.2.2",
   "websiteUrl": "https://github.com/Aeron/memlite-mcp#usage",
   "packages": [
     {
       "registryType": "cargo",
       "identifier": "memlite-mcp",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "transport": {
         "type": "stdio"
       },
