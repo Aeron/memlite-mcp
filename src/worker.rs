@@ -34,6 +34,7 @@ const MAX_HANDSHAKE_BYTES: usize = 64 * 1024;
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 const RECONNECT_DELAY: Duration = Duration::from_millis(100);
+const PROJECT_PRUNE_INTERVAL: usize = 64;
 
 fn default_embedding_max_batch_size() -> usize {
     DEFAULT_EMBEDDING_MAX_BATCH_SIZE
@@ -145,10 +146,16 @@ impl SharedEmbedding {
     }
 }
 
+#[derive(Default)]
+struct ProjectEntries {
+    handles: HashMap<PathBuf, Weak<ProjectHandle>>,
+    insertions_since_prune: usize,
+}
+
 /// Shares project and model resources inside elected worker.
 #[derive(Default)]
 pub(crate) struct Registry {
-    projects: StdMutex<HashMap<PathBuf, Weak<ProjectHandle>>>,
+    projects: StdMutex<ProjectEntries>,
     models: StdMutex<HashMap<EmbeddingModel, Weak<SharedEmbedding>>>,
 }
 
@@ -162,7 +169,7 @@ impl Registry {
             .projects
             .lock()
             .expect("project registry mutex poisoned");
-        if let Some(project) = projects.get(&spec.db_path).and_then(Weak::upgrade) {
+        if let Some(project) = projects.handles.get(&spec.db_path).and_then(Weak::upgrade) {
             project.ensure_compatible(spec)?;
             return Ok(project);
         }
@@ -172,7 +179,18 @@ impl Registry {
             embedding: self.embedding(spec)?,
             spec: spec.clone(),
         });
-        projects.insert(spec.db_path.clone(), Arc::downgrade(&project));
+        projects
+            .handles
+            .insert(spec.db_path.clone(), Arc::downgrade(&project));
+
+        // Amortizing the sweep across new handles without scanning on reuse
+        projects.insertions_since_prune += 1;
+        if projects.insertions_since_prune == PROJECT_PRUNE_INTERVAL {
+            projects
+                .handles
+                .retain(|_, handle| handle.strong_count() > 0);
+            projects.insertions_since_prune = 0;
+        }
 
         tracing::info!(
             project = %spec.project_path,
@@ -806,7 +824,7 @@ mod tests {
 
         assert_eq!(response.error.as_deref(), Some(expected.as_str()));
         serving.await.unwrap().unwrap();
-        assert!(registry.projects.lock().unwrap().is_empty());
+        assert!(registry.projects.lock().unwrap().handles.is_empty());
         assert!(registry.models.lock().unwrap().is_empty());
     }
 
@@ -832,7 +850,7 @@ mod tests {
             Some("embedding max batch size must be greater than zero")
         );
         serving.await.unwrap().unwrap();
-        assert!(registry.projects.lock().unwrap().is_empty());
+        assert!(registry.projects.lock().unwrap().handles.is_empty());
         assert!(registry.models.lock().unwrap().is_empty());
         assert!(!request.project.db_path.exists());
         assert!(!request.project.embedding_cache_dir.exists());
@@ -849,6 +867,27 @@ mod tests {
 
         assert!(Arc::ptr_eq(&first, &second));
         assert!(!spec.db_path.exists());
+    }
+
+    #[test]
+    fn registry_prunes_expired_projects_and_keeps_live_handles() {
+        let project = tempdir().unwrap();
+        let db_dir = tempdir().unwrap();
+        let active = spec(project.path(), db_dir.path());
+        let registry = Registry::default();
+        let handle = registry.project(&active).unwrap();
+
+        let mut other = active.clone();
+        for index in 1..PROJECT_PRUNE_INTERVAL - 1 {
+            other.db_path = db_dir.path().join(format!("stale-{index}.db"));
+            drop(registry.project(&other).unwrap());
+        }
+        other.db_path = db_dir.path().join("new.db");
+        let newest = registry.project(&other).unwrap();
+
+        assert_eq!(registry.projects.lock().unwrap().handles.len(), 2);
+        assert!(Arc::ptr_eq(&handle, &registry.project(&active).unwrap()));
+        assert!(Arc::ptr_eq(&newest, &registry.project(&other).unwrap()));
     }
 
     #[tokio::test]

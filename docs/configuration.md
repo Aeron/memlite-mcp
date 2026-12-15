@@ -204,7 +204,8 @@ because a write may already have committed. A request during failover can
 fail. Check whether a write took effect before retrying it.
 
 Registry entries use weak references. Database handles and model resources
-unload when no MCP session uses them.
+unload when no MCP session uses them. The worker periodically removes expired
+project entries as it opens new projects.
 
 ## Embedding models
 
