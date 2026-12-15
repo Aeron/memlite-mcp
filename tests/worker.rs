@@ -662,6 +662,73 @@ fn stdio_store_defers_creation_and_rejects_model_mismatch_before_inference() {
 }
 
 #[test]
+fn zero_limit_search_checks_storage_without_inference() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("fixture");
+    fs::create_dir(&project).unwrap();
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let db_path = fixture_db_path(&project, db_dir.path());
+    let log = db_dir.path().join("search.log");
+    let cache = root.path().join("cache");
+    let cli_search = |format| {
+        fixture_command(env!("CARGO_BIN_EXE_memlite"))
+            .args([
+                "tool", "search", "fixture", "--limit", "0", "--format", format,
+            ])
+            .arg("--project-path")
+            .arg(&project)
+            .arg("--db-dir")
+            .arg(db_dir.path())
+            .arg("--embedding-cache-dir")
+            .arg(&cache)
+            .env_remove("HF_HOME")
+            .env("HF_ENDPOINT", "invalid://memlite-test")
+            .output()
+            .unwrap()
+    };
+    let mut command = ServerProcess::command(db_dir.path(), Some(&project));
+    command
+        .arg("--embedding-cache-dir")
+        .arg(&cache)
+        .env_remove("HF_HOME")
+        .env("HF_ENDPOINT", "invalid://memlite-test");
+    let mut server = ServerProcess::spawn(command, db_dir.path(), &log);
+    let meta = server.initialize_mode(true);
+    let mut mcp_search = || {
+        server.call_tool(
+            &meta,
+            "memory_search",
+            json!({"query": "fixture", "limit": 0}),
+        )
+    };
+
+    symlink(db_dir.path().join("missing.db"), &db_path).unwrap();
+    let output = cli_search("text");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("expected a regular file"));
+    let response = mcp_search();
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("expected a regular file"),
+        "{response}"
+    );
+    fs::remove_file(&db_path).unwrap();
+
+    fs::File::create(&db_path).unwrap();
+    for (format, expected) in [("text", "memories: 0\n"), ("json", "[]\n")] {
+        let output = cli_search(format);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+    }
+    let response = mcp_search();
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    assert_eq!(response["result"]["content"][0]["text"], "memories: 0");
+    server.shutdown();
+}
+
+#[test]
 fn stdio_stats_rejects_dangling_database_symlink() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().canonicalize().unwrap().join("fixture");

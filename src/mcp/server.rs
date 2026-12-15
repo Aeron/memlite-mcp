@@ -164,7 +164,7 @@ impl MemServer {
 
     /// Embeds `query` and combines cosine rank with verified text matches.
     ///
-    /// Skips embedding entirely when no DB file exists yet.
+    /// Skips embedding when no database exists or the result limit is zero.
     #[tool(
         description = "Search before investigation, debugging, implementation, evaluation, audit, or review. \
             Recall prior findings, decisions, facts, constraints, and bug fixes. Check against current evidence. \
@@ -190,8 +190,9 @@ impl MemServer {
             return tool_err(error);
         }
         let limit = p.limit.unwrap_or(10).min(100);
-        let Some(store) = self.store_if_present().await? else {
-            return tool_text("memories: 0".to_owned());
+        let store = match self.store_if_present().await? {
+            Some(store) if limit != 0 => store,
+            _ => return tool_text("memories: 0".to_owned()),
         };
         let (query, embedding) = self
             .embedding()

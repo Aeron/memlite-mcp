@@ -495,22 +495,18 @@ async fn search(config: &Config, format: OutputFormat, args: SearchArgs) -> Resu
         min_confidence: args.min_confidence,
     };
     cutoffs.validate()?;
-    let include_content = args.include_content.unwrap_or(false);
-    let Some(store) = open_store(config, false).await? else {
-        return write_memories(format, Value::Array(Vec::new()), "memories: 0");
+    let limit = args.limit.unwrap_or(10).min(100);
+    let store = match open_store(config, false).await? {
+        Some(store) if limit != 0 => store,
+        _ => return write_memories(format, Value::Array(Vec::new()), "memories: 0"),
     };
     let filters = args.filters.options(None);
     let embedding = embedding(config);
     let (query, vector) = embedding.embed_owned(args.query).await?;
     let results = store
-        .search(
-            &query,
-            &vector,
-            filters,
-            args.limit.unwrap_or(10).min(100),
-            cutoffs,
-        )
+        .search(&query, &vector, filters, limit, cutoffs)
         .await?;
+    let include_content = args.include_content.unwrap_or(false);
     let text = render_search_results(&results, include_content);
     write_memories(format, search_json(&results, include_content), &text)
 }
