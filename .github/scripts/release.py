@@ -217,6 +217,31 @@ def is_published(crate, version):
         raise
 
 
+def verify_registry_metadata(package, metadata):
+    cargo = [
+        item
+        for item in metadata.get("packages", [])
+        if item.get("registryType") == "cargo"
+    ]
+    if len(cargo) != 1:
+        raise ValueError("server.json must declare exactly one Cargo package")
+    for field, actual, expected in (
+        ("version", metadata.get("version"), package["version"]),
+        ("description", metadata.get("description"), package["description"]),
+        (
+            "repository.url",
+            metadata.get("repository", {}).get("url"),
+            package["repository"],
+        ),
+        ("packages[cargo].identifier", cargo[0].get("identifier"), package["name"]),
+        ("packages[cargo].version", cargo[0].get("version"), package["version"]),
+    ):
+        if actual != expected:
+            raise ValueError(
+                f"server.json {field} must match Cargo.toml: expected {expected!r}, got {actual!r}"
+            )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("tag")
@@ -234,14 +259,14 @@ def main():
     if args.tag != version:
         parser.error(f"tag {args.tag!r} does not match Cargo.toml version {version!r}")
 
-    # Checking only the exact version, without treating registry outages as absence
-    print(f"version={version}")
-    if args.check_published:
-        published = is_published(package["name"], version)
-        print(f"published={str(published).lower()}")
-
     try:
-        if args.stage:
+        verify_registry_metadata(package, json.loads(Path("server.json").read_text()))
+        print(f"version={version}")
+        if args.check_published:
+            # Checking only the exact version, without treating registry outages as absence
+            published = is_published(package["name"], version)
+            print(f"published={str(published).lower()}")
+        elif args.stage:
             stage_archive(version, args.stage)
         elif args.promote:
             promote_release(version, args.promote)

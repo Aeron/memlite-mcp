@@ -6,18 +6,22 @@ on:
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'benches/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'build.rs'
+      - 'server.json'
       - '.github/scripts/**'
       - '.github/workflows/**'
   pull_request:
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'benches/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'build.rs'
+      - 'server.json'
       - '.github/scripts/**'
       - '.github/workflows/**'
   workflow_dispatch:

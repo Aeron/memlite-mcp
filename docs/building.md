@@ -74,12 +74,19 @@ Cargo. `just run` forwards them to MemLite.
 
 ## Releases
 
-Wait for the Testing run from a push to `main` to pass on the release commit,
-then push a bare numeric tag matching `Cargo.toml`. The Release workflow checks
-that exact commit before building and publishes only after all three platform
-archives pass smoke and digest checks. Do not publish its draft by hand.
+Update the version in `Cargo.toml`, `Cargo.lock`, and `server.json` together.
+Push the version bump to `main` last. Wait for Testing to pass on that exact
+push before pushing a bare numeric tag matching `Cargo.toml`. A docs-only push
+can skip Testing, and a later push can cancel it. Manual Testing runs do not
+count toward the release gate.
+
+Before promotion, Release checks the digests and runs database migrations and
+stats with the extracted binary on all three platforms. It also builds the
+packaged Cargo source with `cargo publish --dry-run --locked`. Do not publish
+its draft by hand.
 
 Use **Re-run failed jobs** to retry a failure. If staged artifacts have expired,
 rerun all jobs or dispatch the workflow on the tag (for example,
-`gh workflow run release.yml --ref 1.2.3`). Retries leave public GitHub releases
-unchanged and skip crates.io versions already published.
+`gh workflow run release.yml --ref 1.2.3`). Retries recheck the tag and expected
+assets without changing public GitHub releases. They skip crates.io versions
+already published.
