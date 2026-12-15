@@ -33,7 +33,7 @@ pub(super) async fn fetch_memory_summaries_by_ids(
     }
     let placeholders = vec!["?"; ids.len()].join(", ");
     let sql = format!(
-        "select rowid, summary, type
+        "select rowid, cast(summary as blob), type
          from memories
          where rowid in ({placeholders})"
     );
@@ -42,7 +42,7 @@ pub(super) async fn fetch_memory_summaries_by_ids(
     let mut map = HashMap::new();
     while let Some(row) = rows.next().await? {
         let id: i64 = row.get(0)?;
-        let summary: String = row.get(1)?;
+        let summary = String::from_utf8(row.get(1)?)?;
         let memory_type = parse_memory_type(&row, 2)?;
         map.insert(
             id,
@@ -129,17 +129,16 @@ pub(super) fn build_where(filter: &FilterOptions<'_>, params: &mut Vec<Value>) -
 /// 11=relations, 12=refs, 13=attrs.
 pub(super) fn parse_memory_row(row: &libsql::Row) -> Result<Memory> {
     let id: i64 = row.get(0)?;
-    // Reading content as bytes because libsql's text getter truncates at NUL
+    // Reading free-form text as bytes because libsql's text getter truncates at NUL
     let content = String::from_utf8(row.get(1)?)?;
-    let summary: String = row.get(2)?;
+    let summary = String::from_utf8(row.get(2)?)?;
     let tags_json: String = row.get(3)?;
     let created_at: i64 = row.get(4)?;
     let updated_at: i64 = row.get(5)?;
-    let context = match row.get_value(6)? {
-        Value::Null => None,
-        Value::Text(s) => Some(s),
-        other => return Err(anyhow!("unexpected type for context: {other:?}")),
-    };
+    let context = row
+        .get::<Option<Vec<u8>>>(6)?
+        .map(String::from_utf8)
+        .transpose()?;
     let confidence: f64 = row.get(7)?;
     let decay_rate: f64 = row.get(8)?;
     let last_seen_at: i64 = row.get(9)?;
@@ -178,7 +177,7 @@ pub(super) fn parse_memory_row(row: &libsql::Row) -> Result<Memory> {
 /// 9=relations, 10=refs, 11=attrs.
 pub(super) fn parse_compact_memory_row(row: &libsql::Row) -> Result<CompactMemory> {
     let id: i64 = row.get(0)?;
-    let summary: String = row.get(1)?;
+    let summary = String::from_utf8(row.get(1)?)?;
     let tags_json: String = row.get(2)?;
     let created_at: i64 = row.get(3)?;
     let updated_at: i64 = row.get(4)?;

@@ -7,7 +7,9 @@ types, typed attributes, trust and decay, relations, and references. See
 [README](../README.md#usage) for installation.
 
 MCP requests and tool arguments use JSON. `memory_list` and `memory_search`
-return deterministic block text with literal prose. Other successful
+return deterministic block text with literal prose. Within each block, `tags`
+and `refs` are JSON arrays and `relations` is a JSON object, so values can be
+copied back without losing commas or other punctuation. Other successful
 structured tool content uses the [TOON v4.1 Working Draft](https://toonformat.dev).
 Tool-level errors carry plain text. All output formats omit null and empty
 collection fields.

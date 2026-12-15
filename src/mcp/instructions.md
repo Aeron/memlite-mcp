@@ -4,7 +4,7 @@ Local agent memory store. Server-side embeddings from plain text.
 
 Tool descriptions + JSON schemas: exact params, limits, defaults, return behavior. Guide: workflow + field meaning.
 
-List/search outputs: literal block text. Other structured outputs: TOON v4.1. Inputs: JSON. Errors: plain text.
+List/search outputs: literal block text. `tags` and `refs`: JSON arrays. `relations`: JSON object. Other structured outputs: TOON v4.1. Inputs: JSON. Errors: plain text.
 
 ## Workflow
 

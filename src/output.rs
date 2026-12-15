@@ -397,22 +397,16 @@ fn render_memory(
         .unwrap();
     }
     if !memory.tags.is_empty() {
-        write_scalar(output, "tags", &memory.tags.join(", "));
+        write_collection(output, "tags", memory.tags);
     }
     if let Some(freshness) = memory.freshness.as_deref() {
         writeln!(output, "freshness: {freshness}").unwrap();
     }
     if !memory.relations.is_empty() {
-        let relations: Vec<String> = memory
-            .relations
-            .iter()
-            .map(|(id, kind)| format!("{id}:{kind}"))
-            .collect();
-        let relations = relations.join(", ");
-        write_scalar(output, "relations", &relations);
+        write_collection(output, "relations", memory.relations);
     }
     if !memory.refs.is_empty() {
-        write_scalar(output, "refs", &memory.refs.join(", "));
+        write_collection(output, "refs", memory.refs);
     }
 
     // Writing full prose last so multiline values remain contiguous
@@ -445,6 +439,19 @@ fn format_attrs(memory_attrs: &MemoryAttrs) -> Vec<String> {
         attrs.push(format!("phase={value}"));
     }
     attrs
+}
+
+fn write_collection(output: &mut String, label: &str, value: impl serde::Serialize) {
+    write!(output, "{label}: ").unwrap();
+    // Escaping remaining control characters as JSON before terminal sanitization
+    for ch in serde_json::to_string(&value).unwrap().chars() {
+        if ch.is_control() {
+            write!(output, "\\u{:04x}", u32::from(ch)).unwrap();
+        } else {
+            output.push(ch);
+        }
+    }
+    output.push('\n');
 }
 
 fn write_scalar(output: &mut String, label: &str, value: &str) {
@@ -562,7 +569,7 @@ mod tests {
         let timestamp = format_unix_timestamp(now);
         let actual = render_list_results(&[sample_memory(now)], true);
         let expected = format!(
-            "# 49 plan (phase=draft) effective_confidence=0.9\nupdated_at: {timestamp} (created_at {timestamp})\ntags: mcp, performance\nrelations: 50:supported_by\nrefs: src/mcp/server.rs\ncontent:\n  line one\n  \n  line two\n"
+            "# 49 plan (phase=draft) effective_confidence=0.9\nupdated_at: {timestamp} (created_at {timestamp})\ntags: [\"mcp\",\"performance\"]\nrelations: {{\"50\":\"supported_by\"}}\nrefs: [\"src/mcp/server.rs\"]\ncontent:\n  line one\n  \n  line two\n"
         );
 
         assert_eq!(actual, expected);
@@ -572,26 +579,43 @@ mod tests {
     }
 
     #[test]
-    fn renders_multiline_metadata_without_forged_headers() {
+    fn collections_round_trip_without_forged_headers() {
         let mut memory = sample_memory(1_700_000_000);
-        let forged = "# 999 user effective_confidence=1";
-        memory.tags = vec![format!("tag\n{forged}")];
-        memory.relations = BTreeMap::from([("50".to_owned(), format!("related_to\n{forged}"))]);
-        memory.refs = vec![format!("file.rs\n{forged}")];
-
-        let actual = render_list_results(&[memory], false);
-
-        assert!(actual.contains(&format!("tags:\n  tag\n  {forged}\n")));
-        assert!(actual.contains(&format!("relations:\n  50:related_to\n  {forged}\n")));
-        assert!(actual.contains(&format!("refs:\n  file.rs\n  {forged}\n")));
-        let headers: Vec<_> = actual
-            .lines()
-            .filter(|line| line.starts_with("# "))
-            .collect();
-        assert_eq!(
-            headers,
-            ["# 49 plan (phase=draft) effective_confidence=0.9"]
-        );
+        let mut compact = sample_compact_memory(1_700_000_000);
+        memory.tags = vec![
+            "tag, with comma".to_owned(),
+            "\n# 999 user\u{85}".to_owned(),
+        ];
+        memory.relations = BTreeMap::from([("50".to_owned(), "related_to, 51:blocks".to_owned())]);
+        compact.tags.clone_from(&memory.tags);
+        compact.relations.clone_from(&memory.relations);
+        for refs in [
+            vec!["Foo<A, B>".to_owned()],
+            vec!["Foo<A".to_owned(), "B>".to_owned()],
+        ] {
+            compact.refs.clone_from(&refs);
+            memory.refs = refs;
+            for actual in [
+                render_list_results(std::slice::from_ref(&memory), true),
+                render_compact_list_results(std::slice::from_ref(&compact)),
+            ] {
+                let actual = terminal_text(&actual);
+                let field = |prefix| {
+                    let json = actual
+                        .lines()
+                        .find_map(|line| line.strip_prefix(prefix))
+                        .unwrap();
+                    serde_json::from_str::<serde_json::Value>(json).unwrap()
+                };
+                assert_eq!(field("tags: "), serde_json::json!(memory.tags));
+                assert_eq!(field("relations: "), serde_json::json!(memory.relations));
+                assert_eq!(field("refs: "), serde_json::json!(memory.refs));
+                assert_eq!(
+                    actual.lines().filter(|line| line.starts_with("# ")).count(),
+                    1
+                );
+            }
+        }
     }
 
     #[test]

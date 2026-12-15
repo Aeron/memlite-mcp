@@ -265,8 +265,8 @@ impl MemoryStore {
         }
 
         const SELECT_RESULT: &str = "select
-            m.rowid, cast(m.content as blob), m.summary, m.tags,
-            m.created_at, m.updated_at, m.context,
+            m.rowid, cast(m.content as blob), cast(m.summary as blob), m.tags,
+            m.created_at, m.updated_at, cast(m.context as blob),
             m.confidence, m.decay_rate, m.last_seen_at, m.type,
             m.relations, m.refs, m.attrs,
             vector_distance_cos(m.embedding, ?1) as dist";
@@ -368,7 +368,8 @@ impl MemoryStore {
 
         let sql = format!(
             "select
-                rowid, cast(content as blob), summary, tags, created_at, updated_at, context,
+                rowid, cast(content as blob), cast(summary as blob), tags,
+                created_at, updated_at, cast(context as blob),
                 confidence, decay_rate, last_seen_at, type, relations, refs, attrs
             from memories
             {where_sql}
@@ -402,7 +403,7 @@ impl MemoryStore {
 
         let sql = format!(
             "select
-                rowid, summary, tags, created_at, updated_at,
+                rowid, cast(summary as blob), tags, created_at, updated_at,
                 confidence, decay_rate, last_seen_at, type, relations, refs, attrs
             from memories
             {where_sql}
@@ -1027,7 +1028,7 @@ impl MemoryStore {
                 a.id,
                 coalesce(o.cnt, 0) as out_degree,
                 coalesce(i.cnt, 0) as in_degree,
-                m.summary,
+                cast(m.summary as blob),
                 m.type
             from all_ids a
             left join out_deg o on o.id = a.id
@@ -1043,7 +1044,7 @@ impl MemoryStore {
             let id: i64 = row.get(0)?;
             let out_degree: i64 = row.get(1)?;
             let in_degree: i64 = row.get(2)?;
-            let summary: String = row.get(3)?;
+            let summary = String::from_utf8(row.get(3)?)?;
             let memory_type = match row.get_value(4)? {
                 Value::Null => None,
                 Value::Text(s) => s.parse().ok(),
@@ -1361,9 +1362,9 @@ mod tests {
                 "content",
                 &V1,
                 InsertOptions {
-                    summary: "summ",
+                    summary: "summary\0suffix",
                     tags: &["tag".into()],
-                    context: Some("why it matters"),
+                    context: Some("why\0detail"),
                     ..Default::default()
                 },
             )
@@ -1374,9 +1375,21 @@ mod tests {
         let m = &rows[0];
         assert_eq!(m.id, id);
         assert_eq!(m.content, "content");
-        assert_eq!(m.summary, "summ");
+        assert_eq!(m.summary, "summary\0suffix");
         assert_eq!(m.tags, ["tag"]);
-        assert_eq!(m.context.as_deref(), Some("why it matters"));
+        assert_eq!(m.context.as_deref(), Some("why\0detail"));
+        let search = store
+            .search(
+                "content",
+                &V1,
+                FilterOptions::default(),
+                10,
+                SearchCutoffs::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(search[0].0.summary, m.summary);
+        assert_eq!(search[0].0.context, m.context);
         // Defaults
         assert_eq!(m.confidence, 1.0);
         assert_eq!(m.decay_rate, 0.0);
@@ -1391,7 +1404,7 @@ mod tests {
                 "large content that compact reads do not select",
                 &V1,
                 InsertOptions {
-                    summary: "compact summary",
+                    summary: "compact\0summary",
                     tags: &["compact".into()],
                     context: Some("large context that compact reads do not select"),
                     ..Default::default()
@@ -1407,7 +1420,7 @@ mod tests {
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, id);
-        assert_eq!(rows[0].summary, "compact summary");
+        assert_eq!(rows[0].summary, "compact\0summary");
         assert_eq!(rows[0].tags, ["compact"]);
     }
 
@@ -2958,7 +2971,7 @@ mod tests {
                 "target content",
                 &V2,
                 InsertOptions {
-                    summary: "target summary",
+                    summary: "target\0summary",
                     ..Default::default()
                 },
             )
@@ -2980,7 +2993,13 @@ mod tests {
         let neighbors = store.neighbors(source_id, None).await.unwrap();
         assert_eq!(
             neighbors.outgoing[0].memory.as_ref().unwrap().summary,
-            "target summary"
+            "target\0summary"
+        );
+
+        let hubs = store.hubs(10).await.unwrap();
+        assert_eq!(
+            hubs.iter().find(|hub| hub.id == target_id).unwrap().summary,
+            "target\0summary"
         );
 
         let traversal = store
@@ -2992,12 +3011,12 @@ mod tests {
             .iter()
             .map(|node| node.memory.summary.as_str())
             .collect();
-        assert_eq!(summaries, ["source summary", "target summary"]);
+        assert_eq!(summaries, ["source summary", "target\0summary"]);
 
         let path = store.path(source_id, target_id, 1).await.unwrap().unwrap();
         assert_eq!(path.len(), 2);
         assert_eq!(path[0].memory.summary, "source summary");
-        assert_eq!(path[1].memory.summary, "target summary");
+        assert_eq!(path[1].memory.summary, "target\0summary");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
