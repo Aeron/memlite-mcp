@@ -37,6 +37,7 @@ class PromotionTests(unittest.TestCase):
         self.writes = []
         self.interrupt = ""
         self.bad_digest = ""
+        self.tag_sha = "abc"
         self.enterContext(patch.dict(os.environ, GITHUB_REPOSITORY=REPO))
         self.enterContext(
             patch.object(release.subprocess, "check_output", return_value="abc\n")
@@ -55,7 +56,7 @@ class PromotionTests(unittest.TestCase):
         if args == ("api", RELEASES, "--paginate", "--slurp"):
             return json.dumps([[], [current] if self.draft is not None else []])
         if args == ("api", COMMIT):
-            return '{"sha":"abc"}'
+            return json.dumps({"sha": self.tag_sha})
         if args == ("api", DRAFT):
             return json.dumps(current)
         if args == (
@@ -154,6 +155,9 @@ class PromotionTests(unittest.TestCase):
         with redirect_stdout(StringIO()):
             release.promote_release(TAG, self.staged)
             self.assertIs(self.draft, False)
+            archive = self.staged / first.removesuffix(".tar.gz") / first
+            archive.write_bytes(b"rebuilt archive")
+            Path(f"{archive}.sha256").write_text(release.sha256(archive) + "\n")
             release.promote_release(TAG, self.staged)
         self.assertEqual(
             self.writes,
@@ -169,6 +173,33 @@ class PromotionTests(unittest.TestCase):
                 "publish",
             ],
         )
+
+    def test_public_retry_requires_uploaded_archives_with_digests(self):
+        with redirect_stdout(StringIO()):
+            release.promote_release(TAG, self.staged)
+        self.writes.clear()
+        name = next(iter(self.assets))
+        asset = self.assets.pop(name)
+        with self.assertRaisesRegex(ValueError, name):
+            release.promote_release(TAG, self.staged)
+        for fields in (
+            {"state": "starter"},
+            {"digest": None},
+            {"digest": "sha256:invalid"},
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, name):
+                self.assets[name] = {**asset, **fields}
+                release.promote_release(TAG, self.staged)
+        self.assertFalse(self.writes)
+
+    def test_public_retry_rejects_a_moved_tag(self):
+        with redirect_stdout(StringIO()):
+            release.promote_release(TAG, self.staged)
+        self.writes.clear()
+        self.tag_sha = "def"
+        with self.assertRaisesRegex(ValueError, "no longer points"):
+            release.promote_release(TAG, self.staged)
+        self.assertFalse(self.writes)
 
 
 class ArchiveTests(unittest.TestCase):

@@ -108,11 +108,21 @@ def promote_release(tag, directory):
     repo_path = f"repos/{repo}"
     releases = f"{repo_path}/releases"
     current = find_release(releases, tag)
+    verify_tag(repo_path, tag)
     if current and current["draft"] is False:
-        print(f"Release {tag} is already public; leaving it unchanged.")
+        # Accepting published digests without assuming byte-identical rebuilds
+        assets = {asset["name"]: asset for asset in current["assets"]}
+        for archive in expected:
+            asset = assets.get(archive.name)
+            if not asset or not re.fullmatch(
+                r"sha256:[0-9a-f]{64}", asset_digest(asset) or ""
+            ):
+                raise ValueError(
+                    f"Public release {tag} lacks an uploaded asset with a SHA-256 digest: {archive.name}"
+                )
+        print(f"Release {tag} has all expected assets; leaving it unchanged.")
         return
 
-    verify_tag(repo_path, tag)
     if current is None:
         gh(
             "release",
