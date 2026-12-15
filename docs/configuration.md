@@ -240,7 +240,9 @@ This can be MCP `memory_store`, `memory_search`, or a content-changing
 non-embedding operations do not load the model. Later calls work offline
 once the files are cached. See [storage locations](#storage-locations).
 
-Each project database records its model on first use. Opening it with a
-different model fails because the embeddings would be incompatible.
+Each project database records its model when the schema is created. Opening
+it with a different model fails because the embeddings would be incompatible.
+If an existing schema has no model metadata, MemLite rejects it instead of
+guessing which model produced its vectors. Restore from a known-good backup.
 Switching an existing project to another model requires a fresh database.
 See [benchmarks.md](benchmarks.md#embedding-models) for model comparisons.

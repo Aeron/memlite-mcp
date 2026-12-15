@@ -61,6 +61,16 @@ const MIGRATIONS: &[&[&str]] = &[&[
 
 const SCHEMA_VERSION: usize = MIGRATIONS.len();
 
+/// Validates the schema and model on one snapshot without acquiring a write lock.
+pub(super) async fn needs_migration(conn: &libsql::Connection, model_name: &str) -> Result<bool> {
+    let tx = conn
+        .transaction_with_behavior(libsql::TransactionBehavior::Deferred)
+        .await?;
+    let version = validate(&tx, model_name).await?;
+    tx.commit().await?;
+    Ok(version < SCHEMA_VERSION)
+}
+
 /// Applies pending schema migrations and validates the configured embedding model.
 ///
 /// Reading the version after acquiring the write transaction makes startup safe
@@ -73,10 +83,7 @@ pub async fn run(
     let tx = conn
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
-    let version = check_version(&tx).await?;
-    if version != 0 {
-        check_compressed_schema(&tx, version).await?;
-    }
+    let version = validate(&tx, model_name).await?;
 
     if version < SCHEMA_VERSION {
         if embedding_dimensions == 0 {
@@ -94,14 +101,27 @@ pub async fn run(
                 .await?;
             }
         }
+        if version == 0 {
+            tx.execute(
+                "insert into meta (key, value) values ('embedding_model', ?)",
+                [model_name],
+            )
+            .await?;
+        }
         tx.execute(&format!("pragma user_version = {SCHEMA_VERSION}"), ())
             .await?;
     }
-
-    // Validating the embedding model before committing any schema changes
-    check_embedding_model(&tx, model_name).await?;
     tx.commit().await?;
     Ok(())
+}
+
+async fn validate(tx: &libsql::Transaction, model_name: &str) -> Result<usize> {
+    let version = check_version(tx).await?;
+    if version != 0 {
+        check_compressed_schema(tx, version).await?;
+        check_embedding_model(tx, model_name).await?;
+    }
+    Ok(version)
 }
 
 async fn check_compressed_schema(tx: &libsql::Transaction, version: usize) -> Result<()> {
@@ -125,19 +145,17 @@ async fn check_compressed_schema(tx: &libsql::Transaction, version: usize) -> Re
 }
 
 async fn check_embedding_model(tx: &libsql::Transaction, model_name: &str) -> Result<()> {
-    tx.execute(
-        "insert or ignore into meta (key, value) values ('embedding_model', ?)",
-        libsql::params![model_name],
-    )
-    .await?;
     let mut rows = tx
-        .query("select value from meta where key = 'embedding_model'", ())
+        .query(
+            "select cast(value as blob) from meta where key = 'embedding_model'",
+            (),
+        )
         .await?;
-    let stored: String = rows
+    let row = rows
         .next()
         .await?
-        .ok_or_else(|| anyhow!("embedding model metadata was not recorded"))?
-        .get(0)?;
+        .ok_or_else(|| anyhow!("embedding model metadata is missing; restore the original metadata from a backup or use a fresh database"))?;
+    let stored = String::from_utf8(row.get(0)?)?;
     if stored != model_name {
         return Err(anyhow!(
             "embedding model mismatch: DB was created with '{}' but '{}' was requested; use the original model or delete the database to start fresh",
@@ -160,7 +178,7 @@ async fn user_version(conn: &libsql::Connection) -> Result<usize> {
 }
 
 /// Rejects unsupported newer schemas without changing database settings or data.
-pub(super) async fn check_version(conn: &libsql::Connection) -> Result<usize> {
+async fn check_version(conn: &libsql::Connection) -> Result<usize> {
     let mut rows = conn.query("pragma user_version", ()).await?;
     let row = rows
         .next()
@@ -317,6 +335,40 @@ mod tests {
         assert_eq!(row.get::<String>(1).unwrap(), "future summary");
         assert_eq!(row.get::<i64>(2).unwrap(), 0);
         assert!(rows.next().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn open_rejects_missing_model_metadata_without_relabeling_vectors() {
+        let file = NamedTempFile::new().unwrap();
+        let conn = Builder::new_local(file.path())
+            .build()
+            .await
+            .unwrap()
+            .connect()
+            .unwrap();
+        run(&conn, "original", 2).await.unwrap();
+        conn.execute_batch(
+            "insert into memories (content, summary, created_at, updated_at, embedding)
+            values ('content', 'summary', 1, 1, vector32('[1,0]'));
+            delete from meta where key = 'embedding_model';",
+        )
+        .await
+        .unwrap();
+        drop(conn);
+        let before = std::fs::read(file.path()).unwrap();
+        for dimensions in [2, 3] {
+            let error = crate::db::MemoryStore::open(file.path(), "different", dimensions)
+                .await
+                .err()
+                .expect("missing metadata must fail to open");
+            assert!(
+                error
+                    .to_string()
+                    .contains("embedding model metadata is missing"),
+                "{error:#}"
+            );
+            assert_eq!(std::fs::read(file.path()).unwrap(), before);
+        }
     }
 
     #[tokio::test]

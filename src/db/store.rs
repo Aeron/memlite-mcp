@@ -104,13 +104,15 @@ impl MemoryStore {
         let write_conn = db.connect()?;
         write_conn.busy_timeout(BUSY_TIMEOUT)?;
 
-        // Rejecting newer schemas before persistent pragmas, with a transactional recheck below
-        super::migrations::check_version(&write_conn).await?;
+        // Validating before persistent pragmas without reserving the writer on current databases
+        let needs_migration = super::migrations::needs_migration(&write_conn, model_name).await?;
         write_conn.query("pragma journal_mode = wal", ()).await?;
         write_conn
             .execute("pragma synchronous = normal", ())
             .await?;
-        super::migrations::run(&write_conn, model_name, embedding_dimensions).await?;
+        if needs_migration {
+            super::migrations::run(&write_conn, model_name, embedding_dimensions).await?;
+        }
 
         let read_conn = db.connect()?;
         read_conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -1289,6 +1291,45 @@ mod tests {
             .unwrap();
         assert!(rows.next().await.unwrap().is_none());
         tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cold_reader_opens_while_a_write_is_pending() {
+        let (store, file) = fresh().await;
+        let conn = store.write_conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await
+            .unwrap();
+        let insert = "insert into memories (content, summary, created_at, updated_at) values ('content', 'summary', 1, 1)";
+        tx.execute(insert, ()).await.unwrap();
+
+        // Running on a separate thread so SQLite's busy wait cannot stall the test deadline
+        let path = file.path().to_owned();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    MemoryStore::open(&path, "test-model", 2)
+                        .await?
+                        .graph_stats()
+                        .await
+                });
+            send.send(result).unwrap();
+        });
+        let result = receive.recv_timeout(Duration::from_secs(2));
+        tx.rollback().await.unwrap();
+        reader.join().unwrap();
+        assert_eq!(
+            result
+                .expect("cold reader waited for writer")
+                .unwrap()
+                .total_memories,
+            0
+        );
     }
 
     // 2-D unit vectors used throughout: cheap, no model download needed
