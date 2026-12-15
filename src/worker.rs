@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use rmcp::{Peer, RoleClient, ServiceExt, service::RunningService};
+use rmcp::{Peer, RoleClient, RoleServer, ServiceExt, service::RunningService};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -28,10 +28,10 @@ use crate::{
 };
 
 // Bumping when tool schemas or behavior cannot be served safely by an older worker
-const WORKER_PROTOCOL: u32 = 4;
+const WORKER_PROTOCOL: u32 = 5;
 const RESTART_PEERS: &str = "; restart all MemLite peers with the same version";
 const MAX_HANDSHAKE_BYTES: usize = 64 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 const RECONNECT_DELAY: Duration = Duration::from_millis(100);
 
@@ -475,7 +475,21 @@ fn validate_peer(stream: &UnixStream) -> Result<()> {
     Ok(())
 }
 
-async fn serve_connection(mut stream: UnixStream, registry: Arc<Registry>) -> Result<()> {
+async fn serve_connection(stream: UnixStream, registry: Arc<Registry>) -> Result<()> {
+    let service = tokio::time::timeout(CONNECT_ATTEMPT_TIMEOUT, start_session(stream, registry))
+        .await
+        .context("shared worker session setup timed out")??;
+    if let Some(service) = service {
+        let result = service.waiting().await;
+        tracing::debug!(?result, "shared worker session stopped");
+    }
+    Ok(())
+}
+
+async fn start_session(
+    mut stream: UnixStream,
+    registry: Arc<Registry>,
+) -> Result<Option<RunningService<RoleServer, MemServer>>> {
     validate_peer(&stream)?;
     let handshake: HandshakeEnvelope = read_frame(&mut stream).await?;
     if handshake.protocol != WORKER_PROTOCOL {
@@ -489,7 +503,7 @@ async fn serve_connection(mut stream: UnixStream, registry: Arc<Registry>) -> Re
             },
         )
         .await?;
-        return Ok(());
+        return Ok(None);
     }
 
     let project_spec: ProjectSpec = serde_json::from_value(handshake.project)?;
@@ -503,15 +517,11 @@ async fn serve_connection(mut stream: UnixStream, registry: Arc<Registry>) -> Re
                 },
             )
             .await?;
-            return Ok(());
+            return Ok(None);
         }
     };
     write_frame(&mut stream, &HandshakeResponse { error: None }).await?;
-
-    let service = MemServer::new(project).serve(stream).await?;
-    let result = service.waiting().await;
-    tracing::debug!(?result, "shared worker session stopped");
-    Ok(())
+    Ok(Some(MemServer::new(project).serve(stream).await?))
 }
 
 async fn write_frame<T: Serialize>(stream: &mut UnixStream, value: &T) -> Result<()> {
@@ -688,6 +698,36 @@ mod tests {
 
         std::os::unix::fs::symlink(base.path().join("missing"), &paths.dir).unwrap();
         assert!(paths.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn worker_bounds_both_frame_and_service_setup() {
+        let project = tempdir().unwrap();
+        let db_dir = tempdir().unwrap();
+        let request = Handshake {
+            protocol: WORKER_PROTOCOL,
+            project: spec(project.path(), db_dir.path()),
+        };
+        let stall = async |send_handshake| {
+            let (mut client, worker) = UnixStream::pair().unwrap();
+            let serving = tokio::spawn(serve_connection(worker, Arc::new(Registry::default())));
+            tokio::time::timeout(CONNECT_ATTEMPT_TIMEOUT + Duration::from_secs(1), async {
+                if send_handshake {
+                    write_frame(&mut client, &request).await.unwrap();
+                    let response: HandshakeResponse = read_frame(&mut client).await.unwrap();
+                    assert!(response.error.is_none());
+                }
+                let error = serving.await.unwrap().unwrap_err();
+                assert!(
+                    error.to_string().contains("session setup timed out"),
+                    "{error:#}"
+                );
+                assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+            })
+            .await
+            .expect("worker did not close stalled setup");
+        };
+        tokio::join!(stall(false), stall(true));
     }
 
     #[tokio::test]

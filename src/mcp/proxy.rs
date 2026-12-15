@@ -14,7 +14,7 @@ use tokio::{
 use super::server::server_info;
 use crate::{
     config::Config,
-    worker::{ProjectSpec, Remote},
+    worker::{CONNECT_TIMEOUT, ProjectSpec, Remote},
 };
 
 /// Serves one editor client while delegating memory work to elected worker.
@@ -87,34 +87,36 @@ impl ProxyServer {
             }
         })
         .await
-        .map_err(|_| {
-            McpError::internal_error(
-                format!("shared worker unavailable after {READY_TIMEOUT:?}"),
-                None,
-            )
-        })
+        .map_err(|_| worker_unavailable(READY_TIMEOUT))
     }
 
     async fn worker_peer(
         &self,
         context: &RequestContext<RoleServer>,
     ) -> Result<Peer<RoleClient>, McpError> {
+        let acquire = async {
+            self.upstream(context)
+                .await?
+                .peer()
+                .await
+                .map_err(internal_error)
+        };
         let peer = context
             .ct
             .run_until_cancelled(async {
-                self.upstream(context)
-                    .await?
-                    .peer()
-                    .await
-                    .map_err(internal_error)
+                if context.peer.peer_info().is_none() {
+                    // Counting time spent waiting for another request to initialize the worker
+                    tokio::time::timeout(CONNECT_TIMEOUT, acquire)
+                        .await
+                        .map_err(|_| worker_unavailable(CONNECT_TIMEOUT))?
+                } else {
+                    acquire.await
+                }
             })
             .await;
         match peer {
             Some(peer) if !context.ct.is_cancelled() => peer,
-            _ => Err(McpError::internal_error(
-                "request cancelled".to_owned(),
-                None,
-            )),
+            _ => Err(cancelled_error()),
         }
     }
 
@@ -136,7 +138,7 @@ impl ServerHandler for ProxyServer {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         let peer = self.worker_peer(&context).await?;
-        peer.list_tools(request).await.map_err(forward_error)
+        wait_for_worker(&context, peer.list_tools(request)).await
     }
 
     async fn call_tool(
@@ -145,10 +147,9 @@ impl ServerHandler for ProxyServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let peer = self.worker_peer(&context).await?;
-        peer.call_tool(request)
+        wait_for_worker(&context, peer.call_tool(request))
             .await
             .map(CallToolResponse::Complete)
-            .map_err(forward_error)
     }
 
     #[allow(deprecated)]
@@ -234,6 +235,27 @@ fn shutdown_result(result: Result<QuitReason, tokio::task::JoinError>) -> anyhow
     }
 }
 
+async fn wait_for_worker<T>(
+    context: &RequestContext<RoleServer>,
+    request: impl Future<Output = Result<T, ServiceError>>,
+) -> Result<T, McpError> {
+    // Dropping the SDK request sends cancellation; the worker may already have committed
+    context
+        .ct
+        .run_until_cancelled(request)
+        .await
+        .ok_or_else(cancelled_error)?
+        .map_err(forward_error)
+}
+
+fn worker_unavailable(timeout: Duration) -> McpError {
+    McpError::internal_error(format!("shared worker unavailable after {timeout:?}"), None)
+}
+
+fn cancelled_error() -> McpError {
+    McpError::internal_error("request cancelled".to_owned(), None)
+}
+
 fn internal_error(error: anyhow::Error) -> McpError {
     McpError::internal_error(format!("{error:#}"), None)
 }
@@ -248,6 +270,85 @@ fn forward_error(error: ServiceError) -> McpError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct DelayedWorker {
+        started: Arc<Notify>,
+        cancelled: Arc<Notify>,
+    }
+
+    impl DelayedWorker {
+        async fn delay(&self, context: RequestContext<RoleServer>) {
+            self.started.notify_one();
+            context.ct.cancelled().await;
+            self.cancelled.notify_one();
+        }
+    }
+
+    impl ServerHandler for DelayedWorker {
+        fn get_info(&self) -> ServerConfig {
+            server_info()
+        }
+
+        async fn list_tools(
+            &self,
+            _: Option<PaginatedRequestParams>,
+            context: RequestContext<RoleServer>,
+        ) -> Result<ListToolsResult, McpError> {
+            self.delay(context).await;
+            Ok(ListToolsResult::default())
+        }
+
+        async fn call_tool(
+            &self,
+            _: CallToolRequestParams,
+            context: RequestContext<RoleServer>,
+        ) -> Result<CallToolResponse, McpError> {
+            self.delay(context).await;
+            Ok(CallToolResponse::Complete(CallToolResult::success(vec![])))
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_waiting_and_notifies_a_delayed_worker() {
+        let started = Arc::new(Notify::new());
+        let cancelled = Arc::new(Notify::new());
+        let handler = DelayedWorker {
+            started: Arc::clone(&started),
+            cancelled: Arc::clone(&cancelled),
+        };
+        let (upstream, downstream) = tokio::io::duplex(4096);
+        let (worker, client) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(handler.serve(upstream), ().serve(downstream))
+        })
+        .await
+        .unwrap();
+        let worker = worker.unwrap();
+        let client = client.unwrap();
+        for list in [true, false] {
+            let context = RequestContext::new(RequestId::Number(1), worker.peer().clone());
+            let request = async {
+                if list {
+                    client.peer().list_tools(None).await.map(drop)
+                } else {
+                    client
+                        .peer()
+                        .call_tool(CallToolRequestParams::new("memory_stats"))
+                        .await
+                        .map(drop)
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let (result, ()) = tokio::join!(wait_for_worker(&context, request), async {
+                    started.notified().await;
+                    context.ct.cancel();
+                });
+                assert_eq!(result.unwrap_err().message, "request cancelled");
+                cancelled.notified().await;
+            })
+            .await
+            .expect("cancelled request did not finish");
+        }
+    }
 
     #[tokio::test]
     async fn shutdown_propagates_task_failure() {

@@ -23,8 +23,9 @@ Relation kinds remain free-form.
 MCP tool operations may pass through an elected shared worker. Proxying does
 not change tool schemas or output. A request that overlaps worker failover
 can return one transport error. The proxy does not forward a request it
-observes as cancelled while waiting for the worker. Cancellation after
-forwarding does not roll back a write. The worker never replays in-flight
+observes as cancelled while waiting for the worker. After forwarding, the
+proxy stops waiting and the transport sends cancellation to the worker. That
+does not roll back a write. The worker never replays in-flight
 requests. Check whether a write took effect before retrying it.
 
 ## Direct CLI

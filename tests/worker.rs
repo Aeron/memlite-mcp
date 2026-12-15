@@ -6,7 +6,7 @@ use std::{
     process::{Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -384,6 +384,47 @@ fn fixture_db_path(project: &Path, db_dir: &Path) -> PathBuf {
     let digest = Sha256::digest(project.to_str().unwrap().as_bytes());
     let hash = u64::from_be_bytes(digest[..8].try_into().unwrap());
     db_dir.join(format!("fixture-{hash:016x}.db"))
+}
+
+#[test]
+fn concurrent_modern_requests_share_the_worker_acquisition_deadline() {
+    let root = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let lock = fs::File::create(db_dir.path().join("worker.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let log = db_dir.path().join("acquisition.log");
+    let mut server = ServerProcess::start(root.path(), db_dir.path(), &log);
+    let meta = server.initialize_mode(true);
+    let started = Instant::now();
+    for id in [10, 11, 12] {
+        server.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"_meta": meta, "name": "memory_stats", "arguments": {}}
+        }));
+    }
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let budget = Duration::from_secs(14).saturating_sub(started.elapsed());
+        let line = server
+            .stdout
+            .recv_timeout(budget)
+            .expect("request waited for a second acquisition window");
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("shared worker"),
+            "{response}"
+        );
+        ids.push(response["id"].as_u64().unwrap());
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, [10, 11, 12]);
+    drop(lock);
+    let response = server.call_tool(&meta, "memory_stats", json!({}));
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    server.shutdown();
 }
 
 #[test]
