@@ -123,6 +123,26 @@ fn buried(detail: &str) -> String {
     content
 }
 
+pub(super) fn punctuation_fixture() -> (Vec<Value>, Value) {
+    let mut rows: Vec<_> = (0..40)
+        .map(|i| {
+            row(
+                format!("mineral-{i}"),
+                format!(
+                    "Mineral sample {i} catalogs silicon dioxide, feldspar, and crystal formations."
+                ),
+            )
+        })
+        .collect();
+    rows.push(row(
+        "late-quartz",
+        buried("The baking note ends with quartz."),
+    ));
+    let mut collision = row("boundary-collision", "The alias is metaquartz?");
+    collision["tags"] = json!([]);
+    (rows, collision)
+}
+
 pub(super) fn fixture(count: usize) -> Vec<Value> {
     assert!(count >= ROWS);
     let mut rows: Vec<_> = corpus()

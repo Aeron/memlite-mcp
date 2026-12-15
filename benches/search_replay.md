@@ -70,7 +70,9 @@ filter. Both use `min_confidence=0.8`. Each binary applies its own ranking.
 The runner checks metadata filters, both score cutoffs, limits, duplicate
 rows, and consistent distances for the same results across builds. It reports
 Recall@10, top-three hit rate, and MRR@10 at limit 10 by query class and mode.
-It does not pool the scores or fail on ranking changes.
+It does not pool the scores or fail on ranking changes. A separate `rank_pair`
+reports the rank of a buried `quartz` match for `quartz?` before and after
+inserting an untagged `metaquartz?` substring collision.
 
 Set `MEMLITE_REPLAY_ROWS=1000` or `10000` with release builds to measure cost
 instead of ranking. The larger fixtures append short telemetry records. Each

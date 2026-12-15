@@ -18,7 +18,9 @@ mod search_replay_fixture;
 
 use mcp_client::McpClient;
 use search_corpus::{LabeledQuery, long_context_memory};
-use search_replay_fixture::{CUTOFF_QUERY, ROWS, TAG, fixture, labeled_queries};
+use search_replay_fixture::{
+    CUTOFF_QUERY, ROWS, TAG, fixture, labeled_queries, punctuation_fixture,
+};
 
 const PROJECT: &str = "/memlite-search-replay";
 const MODEL: &str = "bge-small-en-v1.5";
@@ -350,6 +352,33 @@ fn report_quality(
     ranks
 }
 
+fn report_punctuation_fallback(arm: &Arm, model: &str) {
+    let (mut rows, collision) = punctuation_fixture();
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let mut client = arm.start(db_dir.path(), model);
+    let target = *client.store_items(&rows).last().unwrap() as usize;
+    let args = json!({"query": "quartz?", "limit": 10, "tags": [TAG]});
+    for with_collision in [false, true] {
+        if with_collision {
+            client.store_items(std::slice::from_ref(&collision));
+            rows.push(collision.clone());
+        }
+        let hits = search(&mut client, &args, &rows);
+        let rank = hits
+            .iter()
+            .position(|hit| hit.id == target)
+            .map(|index| index + 1);
+        println!(
+            "{}",
+            json!({
+                "type": "rank_pair", "arm": arm.name, "case": "punctuation_fallback",
+                "query": "quartz?", "limit": 10, "with_untagged_collision": with_collision, "rank": rank,
+            })
+        );
+    }
+    client.close();
+}
+
 fn report_cost(client: &mut McpClient, arm: &Arm, rows: &[Value], samples: usize) {
     let long = long_context_memory("");
     for (case, query) in [
@@ -459,5 +488,8 @@ fn main() {
             report_cost(&mut client, arm, &rows, samples);
         }
         client.close();
+        if count == ROWS {
+            report_punctuation_fallback(arm, &model);
+        }
     }
 }

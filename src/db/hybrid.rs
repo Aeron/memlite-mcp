@@ -44,18 +44,20 @@ pub(super) async fn lexicon(conn: &Connection, query: &str, cap: usize) -> Resul
     for (text, retry) in query_units(&query) {
         let whole = text == query;
         let mut literal = text;
-        let Some(mut ids) = probe(conn, literal, &nul, cap, whole).await? else {
+        let fallback = retry
+            .then(|| text.trim_matches(|ch: char| !ch.is_alphanumeric()))
+            .filter(|trimmed| *trimmed != text && indexable(trimmed));
+        // Letting only verified punctuation matches suppress a retry
+        let Some(mut ids) = probe(conn, literal, &nul, cap, whole, fallback.is_some()).await?
+        else {
             continue;
         };
-        if ids.is_empty() && retry {
-            let trimmed = literal.trim_matches(|ch: char| !ch.is_alphanumeric());
-            if trimmed != literal && indexable(trimmed) {
-                literal = trimmed;
-                let Some(retried) = probe(conn, literal, &nul, cap, false).await? else {
-                    continue;
-                };
-                ids = retried;
-            }
+        if let Some(trimmed) = fallback.filter(|_| ids.is_empty()) {
+            literal = trimmed;
+            let Some(retried) = probe(conn, literal, &nul, cap, false, false).await? else {
+                continue;
+            };
+            ids = retried;
         }
         let weight = rarity(ids.len(), cap);
         if weight > 0.0 && !lexicon.iter().any(|unit: &Unit| unit.literal == literal) {
@@ -159,6 +161,7 @@ async fn probe(
     nul: &[(i64, String)],
     cap: usize,
     whole: bool,
+    verify_boundaries: bool,
 ) -> Result<Option<Vec<i64>>> {
     if !indexable(unit) {
         return recheck(
@@ -174,9 +177,13 @@ async fn probe(
     const FTS_RECHECK: &str = "select f.rowid, cast(m.content as blob) from memories_fts f
         cross join memories m on m.rowid = f.rowid where memories_fts match ? limit ?";
     let quote = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
-    let mut ids = if whole && unit.len() > LONG_PHRASE_PREFIX_BYTES {
-        // Probing a prefix to avoid a trigram expression proportional to a long paste
-        let prefix = unit.floor_char_boundary(LONG_PHRASE_PREFIX_BYTES);
+    // Probing a prefix to avoid a trigram expression proportional to a long paste
+    let prefix = if whole {
+        unit.floor_char_boundary(LONG_PHRASE_PREFIX_BYTES)
+    } else {
+        unit.len()
+    };
+    let mut ids = if verify_boundaries || prefix < unit.len() {
         let Some(ids) = recheck(conn, FTS_RECHECK, &quote(&unit[..prefix]), unit, cap).await?
         else {
             return Ok(None);
@@ -284,12 +291,18 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(probe(&conn, "--flag", &[], 2, false).await.unwrap(), None);
         assert_eq!(
-            probe(&conn, "--flag", &[], 2, true).await.unwrap(),
+            probe(&conn, "--flag", &[], 2, false, false).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            probe(&conn, "--flag", &[], 2, true, false).await.unwrap(),
             Some(vec![4])
         );
-        assert_eq!(probe(&conn, "--flags", &[], 1, true).await.unwrap(), None);
+        assert_eq!(
+            probe(&conn, "--flags", &[], 1, true, false).await.unwrap(),
+            None
+        );
     }
 
     #[tokio::test]
@@ -320,9 +333,50 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            probe(&conn, &phrase, &[], 4, true).await.unwrap(),
+            probe(&conn, &phrase, &[], 4, true, false).await.unwrap(),
             Some(vec![2])
         );
+    }
+
+    #[tokio::test]
+    async fn punctuation_fallback_ignores_boundary_collisions_but_keeps_verified_matches() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .unwrap();
+        let conn = db.connect().unwrap();
+        conn.execute_batch(
+            "create table memories (id integer primary key, content text);
+            create index memories_nul_idx on memories (id) where instr(content, char(0)) > 0;
+            create virtual table memories_fts using fts5(content, tokenize='trigram');",
+        )
+        .await
+        .unwrap();
+        for (id, content, expected, expected_ids) in [
+            (1, "baking note ends with quartz", "quartz", &[1][..]),
+            (2, "metaquartz?", "quartz", &[1, 2][..]),
+            (3, "contains quartz?", "quartz?", &[3][..]),
+        ] {
+            conn.execute(
+                "insert into memories values (?, ?)",
+                libsql::params![id, content],
+            )
+            .await
+            .unwrap();
+            conn.execute(
+                "insert into memories_fts (rowid, content) values (?, ?)",
+                libsql::params![id, content],
+            )
+            .await
+            .unwrap();
+            for query in ["quartz?", "zzz quartz?"] {
+                let units = lexicon(&conn, query, 40).await.unwrap();
+                assert_eq!(units.len(), 1);
+                assert_eq!(units[0].literal, expected);
+                assert_eq!(units[0].ids, expected_ids);
+                assert_eq!(matched_weight("metaquartz?", &units), 0.0);
+            }
+        }
     }
 
     #[test]
