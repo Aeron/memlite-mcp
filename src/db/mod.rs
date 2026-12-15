@@ -5,6 +5,7 @@ pub(crate) mod options;
 pub(crate) mod store;
 pub(crate) mod types;
 
+pub(crate) use helpers::validate_unique_relation_targets;
 pub use options::{FilterOptions, SearchCutoffs, UpdateOptions};
 
 pub use store::MemoryStore;

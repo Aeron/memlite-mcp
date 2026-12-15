@@ -10,6 +10,7 @@ use crate::{
         BatchInsertItem, FilterOptions, MemoryAttrOutcome, MemoryAttrPhase, MemoryAttrPriority,
         MemoryAttrSeverity, MemoryAttrs, MemoryStatus, MemoryStore, MemoryType, SearchCutoffs,
         TraverseDirection, UpdateOptions, store::database_file_exists,
+        validate_unique_relation_targets,
     },
     embedding::EmbeddingService,
     output::{
@@ -107,11 +108,11 @@ struct StoreArgs {
     context: Option<String>,
 
     /// Initial confidence score in the range 0 to 1.
-    #[arg(long)]
+    #[arg(long, value_parser = finite_score)]
     confidence: Option<f64>,
 
     /// Per-day confidence decay rate in the range 0 to 1.
-    #[arg(long)]
+    #[arg(long, value_parser = finite_score)]
     decay_rate: Option<f64>,
 
     #[command(flatten)]
@@ -204,11 +205,11 @@ struct UpdateArgs {
     context: Option<String>,
 
     /// Replacement confidence score in the range 0 to 1.
-    #[arg(long)]
+    #[arg(long, value_parser = finite_score)]
     confidence: Option<f64>,
 
     /// Replacement per-day decay rate in the range 0 to 1.
-    #[arg(long)]
+    #[arg(long, value_parser = finite_score)]
     decay_rate: Option<f64>,
 
     /// Replacement memory category.
@@ -450,10 +451,13 @@ async fn store(config: &Config, format: OutputFormat, args: StoreArgs) -> Result
         bail!("summary must not be blank");
     }
 
-    let relations = relations(args.relations);
+    let relations = relations(args.relations)?;
     let attrs = args.attrs.value();
     // Validating existing storage before inference without creating an absent database
     let store = open_store(config, false).await?;
+    if store.is_none() && !relations.is_empty() {
+        bail!("relation targets must already exist; the project has no database");
+    }
     let embedding = embedding(config);
     let (content, vector) = embedding.embed_owned(args.content).await?;
 
@@ -625,7 +629,7 @@ async fn update(config: &Config, format: OutputFormat, mut args: UpdateArgs) -> 
     } else if args.relations.is_empty() {
         None
     } else {
-        Some(relations(args.relations))
+        Some(relations(args.relations)?)
     };
     let refs = if args.clear_refs {
         Some(Vec::new())
@@ -769,11 +773,21 @@ fn embedding(config: &Config) -> EmbeddingService {
     )
 }
 
-fn relations(values: Vec<Relation>) -> Vec<(i64, String)> {
-    values
+fn relations(values: Vec<Relation>) -> Result<Vec<(i64, String)>> {
+    let relations: Vec<_> = values
         .into_iter()
         .map(|relation| (relation.id, relation.kind))
-        .collect()
+        .collect();
+    validate_unique_relation_targets(&relations)?;
+    Ok(relations)
+}
+
+fn finite_score(value: &str) -> Result<f64> {
+    let value = value.parse::<f64>()?;
+    if !value.is_finite() {
+        bail!("score must be finite");
+    }
+    Ok(value)
 }
 
 fn write_memories(format: OutputFormat, json: Value, text: &str) -> Result<()> {

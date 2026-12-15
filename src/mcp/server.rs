@@ -12,7 +12,10 @@ use super::params::{
     RevalidateParams, SearchParams, StoreParams, TraverseParams, UpdateParams,
 };
 use crate::{
-    db::{BatchInsertItem, FilterOptions, MemoryStore, SearchCutoffs, UpdateOptions},
+    db::{
+        BatchInsertItem, FilterOptions, MemoryStore, SearchCutoffs, UpdateOptions,
+        validate_unique_relation_targets,
+    },
     embedding::EmbeddingService,
     output::{
         hubs_json, neighbors_json, path_json, render_compact_list_results, render_list_results,
@@ -103,6 +106,13 @@ impl MemServer {
 
         // Validating existing storage before loading the embedding model
         let store = self.store_if_present().await?;
+        if store.is_none()
+            && parsed_relations
+                .iter()
+                .any(|relations| !relations.is_empty())
+        {
+            return tool_err("relation targets must already exist; the project has no database");
+        }
 
         // Moving content through inference to avoid cloning every stored string
         let contents = p
@@ -546,9 +556,7 @@ fn tool_err(msg: impl std::fmt::Display) -> Result<CallToolResult, McpError> {
     )]))
 }
 
-/// Converts a relations map into a validated list of `(target_id, kind)` pairs.
-///
-/// Returns an error string when any key is not a valid i64 or any kind value is empty.
+/// Converts a relations map into unique numeric target and kind pairs.
 fn parse_relations(
     map: std::collections::BTreeMap<String, String>,
 ) -> Result<Vec<(i64, String)>, String> {
@@ -567,6 +575,7 @@ fn parse_relations(
         }
         result.push((id, kind));
     }
+    validate_unique_relation_targets(&result).map_err(|error| error.to_string())?;
     Ok(result)
 }
 

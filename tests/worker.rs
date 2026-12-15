@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::symlink,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver},
@@ -384,6 +384,162 @@ fn fixture_db_path(project: &Path, db_dir: &Path) -> PathBuf {
     let digest = Sha256::digest(project.to_str().unwrap().as_bytes());
     let hash = u64::from_be_bytes(digest[..8].try_into().unwrap());
     db_dir.join(format!("fixture-{hash:016x}.db"))
+}
+
+#[test]
+fn stdio_creates_private_database_directory_for_colocated_log() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let db_dir = root.path().join("db");
+    let log = db_dir.join("memlite.log");
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "umask 0002; exec \"$@\"",
+            "sh",
+            env!("CARGO_BIN_EXE_memlite"),
+            "serve",
+            "--project-path",
+        ])
+        .arg(root.path());
+    let mut server = ServerProcess::spawn(command, &db_dir, &log);
+    let meta = server.initialize_mode(true);
+    let response = server.call_tool(&meta, "memory_stats", json!({}));
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    assert_eq!(
+        fs::metadata(&db_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(log.is_file());
+    server.shutdown();
+}
+
+#[tokio::test]
+async fn invalid_relations_fail_before_inference_and_preserve_links() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("fixture");
+    fs::create_dir(&project).unwrap();
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let db_path = fixture_db_path(&project, db_dir.path());
+    let log = db_dir.path().join("validation.log");
+    let cli = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_memlite"))
+            .arg("tool")
+            .args(args)
+            .arg("--project-path")
+            .arg(&project)
+            .arg("--db-dir")
+            .arg(db_dir.path())
+            .arg("--embedding-cache-dir")
+            .arg(root.path().join("cli-cache"))
+            .env_remove("HF_HOME")
+            .env("HF_ENDPOINT", "invalid://memlite-test")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let cli_store = |extra: &[&str]| {
+        let mut args = vec![
+            "store",
+            "text",
+            "--memory-type",
+            "issue",
+            "--summary",
+            "summary",
+        ];
+        args.extend_from_slice(extra);
+        cli(&args)
+    };
+    let mut command = ServerProcess::command(db_dir.path(), Some(&project));
+    command
+        .arg("--embedding-cache-dir")
+        .arg(root.path().join("server-cache"))
+        .env_remove("HF_HOME")
+        .env("HF_ENDPOINT", "invalid://memlite-test")
+        .env("RUST_LOG", "info");
+    let mut server = ServerProcess::spawn(command, db_dir.path(), &log);
+    let meta = server.initialize_mode(true);
+    let mut call = |name, arguments| server.call_tool(&meta, name, arguments);
+    let store_args = |relations| {
+        json!({"items": [{
+            "content": "text", "summary": "summary", "memory_type": "issue", "relations": relations
+        }]})
+    };
+    let assert_tool_error = |response: Value, expected| {
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{response}"
+        );
+    };
+
+    assert!(cli_store(&["--relation", "7:blocks"]).contains("the project has no database"));
+    for flag in ["--confidence", "--decay-rate"] {
+        let score = format!("{flag}=NaN");
+        assert!(cli_store(&[&score]).contains("must be finite"));
+        assert!(
+            cli(&["update", "2", "--content", "replacement", &score]).contains("must be finite")
+        );
+    }
+    assert_tool_error(
+        call("memory_store", store_args(json!({"7": "blocks"}))),
+        "the project has no database",
+    );
+    assert!(!db_path.exists());
+
+    // Seeding an existing relation without embedding
+    fs::File::create(&db_path).unwrap();
+    let stats = call("memory_stats", json!({}));
+    assert_eq!(stats["result"]["isError"], false, "{stats}");
+    let db = libsql::Builder::new_local(&db_path).build().await.unwrap();
+    let conn = db.connect().unwrap();
+    conn.execute_batch(
+        "insert into memories (content, summary, created_at, updated_at, type, relations)
+        values ('target', 'target', 1, 1, 'issue', '{}'),
+               ('source', 'source', 1, 1, 'issue', '{\"1\":\"original\"}');
+        insert into memory_relations (from_id, to_id, kind) values (2, 1, 'original');",
+    )
+    .await
+    .unwrap();
+    let before = call("memory_neighbors", json!({"id": 2}));
+    let before_stats = call("memory_stats", json!({}));
+    assert!(
+        before["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("original")
+    );
+    let duplicate = "duplicate relation target: 1";
+    let cli_relations = ["--relation", "1:blocks", "--relation", "01:depends_on"];
+    assert!(cli_store(&cli_relations).contains(duplicate));
+    let mut update = vec!["update", "2", "--content", "replacement"];
+    update.extend(cli_relations);
+    assert!(cli(&update).contains(duplicate));
+    let relations = json!({"1": "blocks", "01": "depends_on"});
+    assert_tool_error(
+        call("memory_store", store_args(relations.clone())),
+        duplicate,
+    );
+    assert_tool_error(
+        call(
+            "memory_update",
+            json!({"id": 2, "content": "replacement", "relations": relations}),
+        ),
+        duplicate,
+    );
+    assert_eq!(call("memory_neighbors", json!({"id": 2})), before);
+    assert_eq!(call("memory_stats", json!({})), before_stats);
+    assert!(!root.path().join("cli-cache").exists());
+    assert!(
+        !fs::read_to_string(log)
+            .unwrap()
+            .contains("loading embedding model")
+    );
+    server.shutdown();
 }
 
 #[test]

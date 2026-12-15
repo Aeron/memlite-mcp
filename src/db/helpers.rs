@@ -237,11 +237,23 @@ pub(super) fn tags_to_json(tags: &[String]) -> Result<String> {
     Ok(serde_json::to_string(&tags)?)
 }
 
+/// Rejects multiple relations to the same numeric target.
+pub(crate) fn validate_unique_relation_targets(relations: &[(i64, String)]) -> Result<()> {
+    let mut seen = HashSet::new();
+    for (id, _) in relations {
+        if !seen.insert(id) {
+            return Err(anyhow!("duplicate relation target: {id}"));
+        }
+    }
+    Ok(())
+}
+
 /// Serialises directed relations into the JSON object stored in the `relations` column.
 ///
 /// Maps each `(target_id, kind)` pair to a `{"<id>": "<kind>"}` entry, keyed by the
 /// stringified id so the on-disk shape matches the BTreeMap the read path deserialises.
 pub(super) fn relations_to_json(relations: &[(i64, String)]) -> Result<String> {
+    validate_unique_relation_targets(relations)?;
     let map: BTreeMap<String, &str> = relations
         .iter()
         .map(|(id, kind)| (id.to_string(), kind.as_str()))
