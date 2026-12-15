@@ -1,10 +1,12 @@
 import argparse
+import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import tomllib
-from hashlib import file_digest
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
@@ -19,7 +21,7 @@ TARGETS = (
 
 def sha256(path):
     with path.open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def stage_archive(tag, target):
@@ -38,24 +40,46 @@ def stage_archive(tag, target):
         version = subprocess.check_output([binary, "--version"], timeout=30)
         if version != f"memlite {tag}\n".encode():
             raise ValueError(f"Expected memlite {tag}, got {version!r}")
+        # Forcing stats to open and migrate a database instead of taking the no-file path
+        project = Path(directory, "fixture").resolve()
+        project.mkdir()
+        db_dir = project.parent / "db"
+        db_dir.mkdir()
+        digest = hashlib.sha256(str(project).encode()).hexdigest()[:16]
+        db_path = db_dir / f"fixture-{digest}.db"
+        db_path.touch(mode=0o600)
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("MEMLITE_") and key != "HF_HOME"
+        }
+        env["HF_ENDPOINT"] = "invalid://memlite-smoke"
         stats = json.loads(
             subprocess.check_output(
                 [
                     binary,
                     "--project-path",
-                    directory,
+                    project,
                     "--db-dir",
-                    Path(directory, "db"),
+                    db_dir,
+                    "--embedding-cache-dir",
+                    project.parent / "models",
                     "tool",
                     "--format",
                     "json",
                     "stats",
                 ],
+                env=env,
                 timeout=30,
             )
         )
         if stats.get("total_memories") != 0 or stats.get("total_relations") != 0:
             raise ValueError(f"Unexpected stats from {archive.name}: {stats!r}")
+        with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as db:
+            if db.execute("pragma user_version").fetchone()[0] == 0:
+                raise ValueError(
+                    f"{archive.name} did not initialize the database schema"
+                )
 
     Path(f"{archive}.sha256").write_text(sha256(archive) + "\n")
 
@@ -221,7 +245,7 @@ def main():
             stage_archive(version, args.stage)
         elif args.promote:
             promote_release(version, args.promote)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
 
 

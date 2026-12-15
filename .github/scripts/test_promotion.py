@@ -1,8 +1,10 @@
 import json
 import os
+import shlex
+import sqlite3
 import subprocess
 import unittest
-from contextlib import chdir, redirect_stdout
+from contextlib import chdir, closing, redirect_stdout
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
@@ -221,8 +223,21 @@ class ArchiveTests(unittest.TestCase):
                 release.stage_archive(TAG, target)
             self.assertFalse(checksum.exists())
 
+            stats = 'echo \'{"total_memories":0,"total_relations":0}\'\n'
+            binary.write_text(version + stats)
+            with self.assertRaisesRegex(ValueError, "did not initialize"):
+                release.stage_archive(TAG, target)
+            self.assertFalse(checksum.exists())
+
+            initialized = Path(directory, "initialized.db")
+            with closing(sqlite3.connect(initialized)) as db:
+                db.execute("pragma user_version = 1")
             binary.write_text(
-                version + 'echo \'{"total_memories":0,"total_relations":0}\'\n'
+                version
+                + 'set -- "$4"/fixture-*.db\n'
+                + '[ "$#" -eq 1 ] && [ -f "$1" ] && [ ! -s "$1" ] || exit 1\n'
+                + f'cp {shlex.quote(str(initialized))} "$1" || exit 1\n'
+                + stats
             )
             release.stage_archive(TAG, target)
             self.assertEqual(
