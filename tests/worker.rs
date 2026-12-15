@@ -12,6 +12,18 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+fn fixture_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    // Keeping user settings out while preserving the runtime environment
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"MEMLITE_") {
+            command.env_remove(name);
+        }
+    }
+    command.env("RUST_LOG", "info");
+    command
+}
+
 struct ServerProcess {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
@@ -29,11 +41,8 @@ impl ServerProcess {
     }
 
     fn command(cwd: &Path, project: Option<&Path>) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_memlite"));
-        command
-            .arg("serve")
-            .current_dir(cwd)
-            .env_remove("MEMLITE_PROJECT_PATH");
+        let mut command = fixture_command(env!("CARGO_BIN_EXE_memlite"));
+        command.arg("serve").current_dir(cwd);
         if let Some(project) = project {
             command.arg("--project-path").arg(project);
         }
@@ -432,7 +441,7 @@ fn stdio_creates_private_database_directory_for_colocated_log() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let db_dir = root.path().join("db");
     let log = db_dir.join("memlite.log");
-    let mut command = Command::new("/bin/sh");
+    let mut command = fixture_command("/bin/sh");
     command
         .args([
             "-c",
@@ -464,7 +473,7 @@ async fn invalid_relations_fail_before_inference_and_preserve_links() {
     let db_path = fixture_db_path(&project, db_dir.path());
     let log = db_dir.path().join("validation.log");
     let cli = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_memlite"))
+        let output = fixture_command(env!("CARGO_BIN_EXE_memlite"))
             .arg("tool")
             .args(args)
             .arg("--project-path")
@@ -497,8 +506,7 @@ async fn invalid_relations_fail_before_inference_and_preserve_links() {
         .arg("--embedding-cache-dir")
         .arg(root.path().join("server-cache"))
         .env_remove("HF_HOME")
-        .env("HF_ENDPOINT", "invalid://memlite-test")
-        .env("RUST_LOG", "info");
+        .env("HF_ENDPOINT", "invalid://memlite-test");
     let mut server = ServerProcess::spawn(command, db_dir.path(), &log);
     let meta = server.initialize_mode(true);
     let mut call = |name, arguments| server.call_tool(&meta, name, arguments);
@@ -596,8 +604,7 @@ fn stdio_store_defers_creation_and_rejects_model_mismatch_before_inference() {
         .args(["--embedding-model", "bge-m3", "--embedding-cache-dir"])
         .arg(root.path().join("cache"))
         .env_remove("HF_HOME")
-        .env("HF_ENDPOINT", "invalid://memlite-test")
-        .env("RUST_LOG", "info");
+        .env("HF_ENDPOINT", "invalid://memlite-test");
     let mut server = ServerProcess::spawn(command, db_dir.path(), &log);
     server.initialize();
     let call_store =
@@ -618,7 +625,7 @@ fn stdio_store_defers_creation_and_rejects_model_mismatch_before_inference() {
 
     // Initializing the same project with the default model without running inference
     fs::File::create(&db_path).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_memlite"))
+    let output = fixture_command(env!("CARGO_BIN_EXE_memlite"))
         .args([
             "tool",
             "stats",
@@ -815,8 +822,12 @@ async fn stdio_rejects_unknown_arguments_without_changing_attrs() {
             "{cleared}"
         );
         let after = call("memory_list", list);
+        assert_eq!(after["result"]["isError"], false, "{after}");
         let text = after["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(!text.contains("attrs:"), "{after}");
+        assert!(text.contains("fixture content"), "{after}");
+        for attr in ["status=", "severity=", "priority="] {
+            assert!(!text.contains(attr), "{after}");
+        }
         server.shutdown();
     }
 }
@@ -875,14 +886,15 @@ fn proxies_share_worker_and_promote_after_worker_exit() {
     first.initialize();
     let mut second = ServerProcess::start(project_b.path(), db_dir.path(), &log_b);
     second.initialize();
+    let is_successful_stats = |response: &Value| {
+        response["result"]["isError"] == false
+            && response["result"]["content"][0]["text"].is_string()
+    };
     let stats = second.request(json!({
         "jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "memory_stats", "arguments": {}}
     }));
-    assert!(
-        stats["result"]["content"][0]["text"].is_string() && stats["result"]["isError"] != true,
-        "{stats}"
-    );
+    assert!(is_successful_stats(&stats), "{stats}");
 
     let first_log = fs::read_to_string(&log_a).unwrap();
     let second_log = fs::read_to_string(&log_b).unwrap();
@@ -892,21 +904,23 @@ fn proxies_share_worker_and_promote_after_worker_exit() {
     assert_eq!(second_log.matches("shared project opened").count(), 0);
 
     first.kill();
-    let mut succeeded = false;
+    let mut response = Value::Null;
     for id in 10..15 {
-        let response = second.request(json!({
+        response = second.request(json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": "tools/call",
             "params": { "name": "memory_stats", "arguments": {} }
         }));
-        if response.get("result").is_some() {
-            succeeded = true;
+        if is_successful_stats(&response) {
             break;
         }
         thread::sleep(Duration::from_millis(200));
     }
-    assert!(succeeded, "proxy never recovered after worker exit");
+    assert!(
+        is_successful_stats(&response),
+        "proxy never recovered after worker exit: {response}"
+    );
 
     let second_log = fs::read_to_string(&log_b).unwrap();
     assert_eq!(second_log.matches("shared worker elected").count(), 1);

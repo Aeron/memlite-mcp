@@ -759,6 +759,11 @@ mod tests {
         let db_dir = tempfile::tempdir_in("/tmp").unwrap();
         let paths = WorkerPaths::new(db_dir.path().to_path_buf());
         let listener = UnixListener::bind(&paths.socket).unwrap();
+        let mismatch = format!(
+            "protocol mismatch: worker {}, client {WORKER_PROTOCOL}",
+            WORKER_PROTOCOL - 1
+        );
+        let expected = format!("shared worker rejected project: {mismatch}{RESTART_PEERS}");
         let old_worker = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let request: Handshake = read_frame(&mut stream).await.unwrap();
@@ -766,11 +771,7 @@ mod tests {
             write_frame(
                 &mut stream,
                 &HandshakeResponse {
-                    error: Some(format!(
-                        "protocol mismatch: worker {}, client {}{RESTART_PEERS}",
-                        WORKER_PROTOCOL - 1,
-                        request.protocol
-                    )),
+                    error: Some(mismatch),
                 },
             )
             .await
@@ -782,7 +783,7 @@ mod tests {
             .await
             .err()
             .expect("incompatible worker accepted");
-        assert!(error.to_string().contains(RESTART_PEERS), "{error:#}");
+        assert_eq!(error.to_string(), expected);
         old_worker.await.unwrap();
     }
 
