@@ -498,7 +498,7 @@ async fn search(config: &Config, format: OutputFormat, args: SearchArgs) -> Resu
     let limit = args.limit.unwrap_or(10).min(100);
     let store = match open_store(config, false).await? {
         Some(store) if limit != 0 => store,
-        _ => return write_memories(format, Value::Array(Vec::new()), "memories: 0"),
+        _ => return write_empty_memories(format),
     };
     let filters = args.filters.options(None);
     let embedding = embedding(config);
@@ -507,8 +507,13 @@ async fn search(config: &Config, format: OutputFormat, args: SearchArgs) -> Resu
         .search(&query, &vector, filters, limit, cutoffs)
         .await?;
     let include_content = args.include_content.unwrap_or(false);
-    let text = render_search_results(&results, include_content);
-    write_memories(format, search_json(&results, include_content), &text)
+    match format {
+        OutputFormat::Text => write_text(&terminal_text(&render_search_results(
+            &results,
+            include_content,
+        ))),
+        OutputFormat::Json => write_value(format, search_json(&results, include_content)),
+    }
 }
 
 async fn list(config: &Config, format: OutputFormat, args: ListArgs) -> Result<()> {
@@ -517,7 +522,7 @@ async fn list(config: &Config, format: OutputFormat, args: ListArgs) -> Result<(
     }
     let include_content = args.include_content.unwrap_or(true);
     let Some(store) = open_store(config, false).await? else {
-        return write_memories(format, Value::Array(Vec::new()), "memories: 0");
+        return write_empty_memories(format);
     };
     let ids = (!args.ids.is_empty()).then_some(args.ids.as_slice());
     let filters = args.filters.options(ids);
@@ -528,12 +533,18 @@ async fn list(config: &Config, format: OutputFormat, args: ListArgs) -> Result<(
     let offset = args.offset.unwrap_or(0);
     if include_content {
         let memories = store.list(filters, limit, offset).await?;
-        let text = render_list_results(&memories, true);
-        write_memories(format, list_json(&memories, true), &text)
+        match format {
+            OutputFormat::Text => write_text(&terminal_text(&render_list_results(&memories, true))),
+            OutputFormat::Json => write_value(format, list_json(&memories, true)),
+        }
     } else {
         let memories = store.list_compact(filters, limit, offset).await?;
-        let text = render_compact_list_results(&memories);
-        write_memories(format, compact_list_json(&memories), &text)
+        match format {
+            OutputFormat::Text => {
+                write_text(&terminal_text(&render_compact_list_results(&memories)))
+            }
+            OutputFormat::Json => write_value(format, compact_list_json(&memories)),
+        }
     }
 }
 
@@ -786,11 +797,11 @@ fn finite_score(value: &str) -> Result<f64> {
     Ok(value)
 }
 
-fn write_memories(format: OutputFormat, json: Value, text: &str) -> Result<()> {
-    match format {
-        OutputFormat::Text => write_text(&terminal_text(text)),
-        OutputFormat::Json => write_value(format, json),
-    }
+fn write_empty_memories(format: OutputFormat) -> Result<()> {
+    write_text(match format {
+        OutputFormat::Text => "memories: 0",
+        OutputFormat::Json => "[]",
+    })
 }
 
 fn write_value(format: OutputFormat, value: Value) -> Result<()> {

@@ -1,4 +1,9 @@
-use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use sha2::{Digest, Sha256};
 
@@ -15,6 +20,12 @@ fn run_stats(project: &Path, db_dir: &Path, log_file: Option<&Path>) -> std::pro
         command.arg("--log-file").arg(log_file);
     }
     command.output().unwrap()
+}
+
+fn fixture_db_path(project: &Path, db_dir: &Path) -> PathBuf {
+    let digest = Sha256::digest(project.to_str().unwrap().as_bytes());
+    let hash = u64::from_be_bytes(digest[..8].try_into().unwrap());
+    db_dir.join(format!("fixture-{hash:016x}.db"))
 }
 
 #[test]
@@ -60,9 +71,7 @@ fn tool_stats_rejects_dangling_database_symlink_and_failed_lookup() {
     let project = root.path().canonicalize().unwrap().join("fixture");
     fs::create_dir(&project).unwrap();
     let db_dir = tempfile::tempdir().unwrap();
-    let digest = Sha256::digest(project.to_str().unwrap().as_bytes());
-    let hash = u64::from_be_bytes(digest[..8].try_into().unwrap());
-    let db_path = db_dir.path().join(format!("fixture-{hash:016x}.db"));
+    let db_path = fixture_db_path(&project, db_dir.path());
     let target = db_dir.path().join("missing.db");
     symlink(&target, &db_path).unwrap();
 
@@ -78,6 +87,68 @@ fn tool_stats_rejects_dangling_database_symlink_and_failed_lookup() {
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("checking database path"), "{error}");
+}
+
+#[tokio::test]
+async fn tool_list_preserves_text_and_json_output() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("fixture");
+    fs::create_dir(&project).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = fixture_db_path(&project, db_dir.path());
+    fs::File::create(&db_path).unwrap();
+    let output = run_stats(&project, db_dir.path(), None);
+    assert!(output.status.success(), "{output:?}");
+
+    let content = "full content \u{1b}[31m\ncafé";
+    let db = libsql::Builder::new_local(&db_path).build().await.unwrap();
+    db.connect()
+        .unwrap()
+        .execute(
+            "insert into memories (content, summary, context, created_at, updated_at, type)
+             values (?, 'fixture summary', 'fixture context', 1, 1, 'project')",
+            libsql::params![content],
+        )
+        .await
+        .unwrap();
+
+    let list = |format, include_content| {
+        let output = Command::new(env!("CARGO_BIN_EXE_memlite"))
+            .args(["tool", "list", "--format", format])
+            .args(["--include-content", include_content])
+            .arg("--project-path")
+            .arg(&project)
+            .arg("--db-dir")
+            .arg(db_dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let full = list("text", "true");
+    assert!(
+        full.contains("context: fixture context\ncontent:\n  full content \\u{1b}[31m\n  café\n"),
+        "{full}"
+    );
+    assert!(
+        !full.contains('\u{1b}') && !full.contains("summary:"),
+        "{full}"
+    );
+    let compact = list("text", "false");
+    assert!(compact.contains("summary: fixture summary\n"), "{compact}");
+    assert!(
+        !compact.contains("fixture context") && !compact.contains("full content"),
+        "{compact}"
+    );
+
+    let full: serde_json::Value = serde_json::from_str(&list("json", "true")).unwrap();
+    let compact: serde_json::Value = serde_json::from_str(&list("json", "false")).unwrap();
+    assert_eq!(full[0]["id"], compact[0]["id"]);
+    assert_eq!(full[0]["content"], content);
+    assert_eq!(full[0]["context"], "fixture context");
+    assert!(full[0].get("summary").is_none());
+    assert_eq!(compact[0]["summary"], "fixture summary");
+    assert!(compact[0].get("content").is_none() && compact[0].get("context").is_none());
 }
 
 #[test]
