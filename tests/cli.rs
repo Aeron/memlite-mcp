@@ -37,6 +37,11 @@ fn help_and_version_use_memlite_name() {
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("Usage: memlite "), "{help}");
+    assert!(help.contains("512 tokens for every model"), "{help}");
+    assert!(
+        help.contains("multilingual") && !help.contains("8192"),
+        "{help}"
+    );
 
     // Checking the version name independently of the Cargo package name
     let output = Command::new(env!("CARGO_BIN_EXE_memlite"))

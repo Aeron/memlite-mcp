@@ -230,9 +230,9 @@ and database storage. MemLite selects non-quantized model variants.
 
 The v1.5 models are English-first. `bge-m3` supports 100+ languages but
 requires more disk space and inference memory. Its advertised context
-window is 8192 tokens. MemLite currently uses FastEmbed's default limit of
-512 tokens for every model, so longer inputs are truncated. Split long
-memories when the relevant detail would fall beyond that limit.
+window is 8192 tokens. MemLite uses FastEmbed's default 512-token limit for
+all models. This truncates the text used for embeddings, not the stored
+memory. Split long memories when relevant details fall beyond that limit.
 
 FastEmbed downloads the selected model on the first embedding operation.
 This can be MCP `memory_store`, `memory_search`, or a content-changing

@@ -37,7 +37,7 @@ pub struct Config {
     #[arg(long = "allow-home", env = "MEMLITE_ALLOW_HOME", default_value_t = false, value_parser = clap::builder::BoolishValueParser::new(), global = true)]
     allow_home: bool,
 
-    /// Embedding model to use for new memories.
+    /// Embedding model for new memories. Inference truncates inputs to 512 tokens for every model.
     #[arg(
         long = "embedding-model",
         env = "MEMLITE_EMBEDDING_MODEL",
@@ -88,16 +88,16 @@ pub enum LogLevel {
 /// Supported local embedding models.
 #[derive(Debug, Clone, Copy, Deserialize, Eq, Hash, PartialEq, Serialize, ValueEnum)]
 pub enum EmbeddingModel {
-    /// BAAI/bge-small-en-v1.5 (384 dims, ~67 MB; default)
+    /// BAAI/bge-small-en-v1.5 (384 dims; default)
     #[value(name = "bge-small-en-v1.5")]
     Small,
-    /// BAAI/bge-base-en-v1.5 (768 dims, ~210 MB)
+    /// BAAI/bge-base-en-v1.5 (768 dims)
     #[value(name = "bge-base-en-v1.5")]
     Base,
-    /// BAAI/bge-large-en-v1.5 (1024 dims, ~620 MB)
+    /// BAAI/bge-large-en-v1.5 (1024 dims)
     #[value(name = "bge-large-en-v1.5")]
     Large,
-    /// BAAI/bge-m3 (1024 dims, ~2.3 GB; multilingual, 8192-token context)
+    /// BAAI/bge-m3 (1024 dims; multilingual)
     #[value(name = "bge-m3")]
     M3,
 }
