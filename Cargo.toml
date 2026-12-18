@@ -28,7 +28,7 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-serde_toon_format = "0.2.0"
+serde_toon_format = "0.3.0"
 schemars = "1"
 
 # Error handling

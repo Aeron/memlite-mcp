@@ -2636,9 +2636,9 @@ dependencies = [
 
 [[package]]
 name = "serde_toon_format"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83047917cd35d3cf33b1cfa3085e048546c8fb0f1f86ab90aa8e680196679fc3"
+checksum = "ec6b4b7c5136e6e092e23001ebe548fd65b738f3e436604a709f50c16f68b26a"
 dependencies = [
  "itoa",
  "memchr",
