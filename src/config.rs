@@ -607,6 +607,24 @@ mod tests {
     }
 
     #[test]
+    fn resolve_project_path_preserves_legacy_database_names() {
+        let c = config_no_path();
+        for (project, filename) in [
+            ("/work/project", "project-65d80d2c48b3d23b.db"),
+            ("/work/project/", "project-8a8686290574d996.db"),
+            ("//work/project", "project-d9e993d3f5a5603d.db"),
+        ] {
+            let explicit = config(project).resolve_project_path(&[]).unwrap();
+            let legacy_root = c
+                .resolve_project_path(&[format!("file://{project}")])
+                .unwrap();
+            assert_eq!(explicit, project);
+            assert_eq!(legacy_root, project);
+            assert_eq!(c.db_path_for(&explicit), c.db_dir().join(filename));
+        }
+    }
+
+    #[test]
     fn resolve_project_path_uses_first_root_uri() {
         let c = config_no_path();
         for first in ["file:///First", "FILE:///First", "FiLe://LOCALHOST/First"] {

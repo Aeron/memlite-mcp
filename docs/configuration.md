@@ -118,8 +118,9 @@ MemLite makes relative paths absolute before database hashing. It resolves
 parent segments such as `/..` before hashing and validation, through the
 filesystem when possible and lexical normalization otherwise.
 Filesystem-root and home-directory aliases, including symlinks, require
-`--allow-root` or `--allow-home`. Other symlink paths retain their existing
-database identity.
+`--allow-root` or `--allow-home`, respectively. Pass these switches without
+values. Use `MEMLITE_ALLOW_ROOT` or `MEMLITE_ALLOW_HOME` for boolean values.
+Other symlink paths retain their existing database identity.
 
 Unsupported or malformed roots fall back to the next usable root or the
 working directory.
@@ -141,7 +142,12 @@ See [client setup](clients.md#zed) for the complete entry.
 
 The explicit value selects the database without requesting deprecated MCP
 roots. It can identify a common workspace rather than one repository.
-Changing it selects a different database and does not migrate memories.
+MemLite hashes the resolved spelling, not the directory it points to.
+For example, `/work/project` and `/work/project/` select different databases.
+If memories disappear after a project path or client change, set
+`MEMLITE_PROJECT_PATH` or `--project-path` to the exact absolute spelling
+that previously selected the database, including any trailing slash.
+MemLite does not merge or migrate databases when you change the path.
 
 For file references inside a multi-root database, prefix each path with its
 repository root directory name, such as `memlite-mcp/src/config.rs`. See

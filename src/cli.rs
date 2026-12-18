@@ -841,6 +841,20 @@ mod tests {
     }
 
     #[test]
+    fn root_and_home_opt_ins_are_bare_switches() {
+        for flag in ["--allow-root", "--allow-home"] {
+            assert!(Cli::try_parse_from(["memlite", flag, "serve"]).is_ok());
+            assert!(Cli::try_parse_from(["memlite", "tool", "list", flag]).is_ok());
+            for value in ["true", "false"] {
+                assert!(Cli::try_parse_from(["memlite", flag, value, "serve"]).is_err());
+                assert!(
+                    Cli::try_parse_from(["memlite", &format!("{flag}={value}"), "serve"]).is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn parses_global_options_after_nested_subcommands() {
         let cli = Cli::try_parse_from([
             "memlite",
