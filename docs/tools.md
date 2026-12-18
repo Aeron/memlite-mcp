@@ -204,7 +204,9 @@ The tool traverses the graph breadth first from a start memory and returns
 The tool finds the shortest directed path between two memories by following
 outgoing relations. It returns
 `{found, path: [{id, via_kind, memory_type, summary}]}`. The path starts at
-the source. Each step carries the relation kind used to reach it.
+the source. Each step carries the relation kind used to reach it. When
+shortest paths tie, each hop considers edges in source identifier,
+destination identifier, and relation kind order.
 
 | Parameter | Required | Description |
 |---|---|---|

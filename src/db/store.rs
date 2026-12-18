@@ -907,6 +907,7 @@ impl MemoryStore {
     /// Returns None when no path exists within `max_hops` (capped at 10).
     /// The returned vec starts with the source memory (via_kind = None) and ends
     /// with the destination, each step carrying the relation kind used to arrive.
+    /// At each hop, edges are considered in source, destination, and kind order.
     pub async fn path(
         &self,
         from_id: i64,
@@ -939,12 +940,15 @@ impl MemoryStore {
             if frontier.is_empty() {
                 break;
             }
-            let placeholders = vec!["?"; frontier.len()].join(", ");
-            let sql = format!(
-                "select from_id, to_id, kind from memory_relations where from_id in ({placeholders})"
-            );
-            let params: Vec<Value> = frontier.iter().map(|&fid| Value::Integer(fid)).collect();
-            let mut rows = conn.query(&sql, libsql::params_from_iter(params)).await?;
+            // Keeping wide frontiers within SQLite's bind limit and breaking ties consistently
+            let mut rows = conn
+                .query(
+                    "select from_id, to_id, kind from memory_relations
+                     where from_id in (select value from json_each(?))
+                     order by from_id, to_id, kind",
+                    libsql::params![serde_json::to_string(&frontier)?],
+                )
+                .await?;
             let mut next_frontier: Vec<i64> = Vec::new();
             while let Some(row) = rows.next().await? {
                 let f: i64 = row.get(0)?;
@@ -3098,6 +3102,50 @@ mod tests {
         assert_eq!(summaries[&source_id].summary, "source summary");
         assert_eq!(summaries[&target_id].summary, "target summary");
         tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn path_keeps_a_wide_frontier_and_breaks_shortest_path_ties() {
+        let (store, _tmp) = fresh().await;
+        let writer = store.write_conn.lock().await;
+        writer
+            .execute(
+                "with recursive series(n) as (
+                     values (1) union all select n + 1 from series where n < 33003
+                 )
+                 insert into memories (id, content, summary, created_at, updated_at)
+                 select n, '', '', 0, 0 from series",
+                (),
+            )
+            .await
+            .unwrap();
+        writer
+            .execute(
+                "insert into memory_relations (from_id, to_id, kind)
+                 select 1, id, 'step' from memories where id >= 3",
+                (),
+            )
+            .await
+            .unwrap();
+        writer
+            .execute(
+                "insert into memory_relations (from_id, to_id, kind)
+                 values (33003, 2, 'alternate'), (33002, 2, 'zeta'), (33002, 2, 'alpha')",
+                (),
+            )
+            .await
+            .unwrap();
+        drop(writer);
+
+        let path = store.path(1, 2, 2).await.unwrap().unwrap();
+        let steps: Vec<_> = path
+            .iter()
+            .map(|step| (step.memory.id, step.via_kind.as_deref()))
+            .collect();
+        assert_eq!(
+            steps,
+            [(1, None), (33002, Some("step")), (2, Some("alpha"))]
+        );
     }
 
     #[tokio::test]
