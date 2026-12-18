@@ -250,7 +250,7 @@ fn unanswered_roots_allow_listing_without_forwarding_a_cancelled_call() {
     let db_dir = tempfile::tempdir_in("/tmp").unwrap();
     let log_path = db_dir.path().join("unanswered-roots.log");
     let mut command = ServerProcess::command(project.path(), None);
-    command.env("RUST_LOG", "info,rmcp::service=debug");
+    command.env("RUST_LOG", "info,rmcp::service=trace");
     let mut server = ServerProcess::spawn(command, db_dir.path(), &log_path);
     server.begin_initialize(json!({"roots": {}}));
     let request = server.receive();
