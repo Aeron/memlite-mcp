@@ -12,5 +12,5 @@ pub use store::MemoryStore;
 
 pub use types::{
     BatchInsertItem, MemoryAttrOutcome, MemoryAttrPhase, MemoryAttrPriority, MemoryAttrSeverity,
-    MemoryAttrs, MemoryStatus, MemoryType, TraverseDirection,
+    MemoryAttrs, MemoryStatus, MemoryType, TraverseDirection, TraverseResult,
 };

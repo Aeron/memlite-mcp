@@ -13,7 +13,7 @@ use super::params::{
 };
 use crate::{
     db::{
-        BatchInsertItem, FilterOptions, MemoryStore, SearchCutoffs, UpdateOptions,
+        BatchInsertItem, FilterOptions, MemoryStore, SearchCutoffs, TraverseResult, UpdateOptions,
         validate_unique_relation_targets,
     },
     embedding::EmbeddingService,
@@ -422,14 +422,14 @@ impl MemServer {
 
     /// Returns the direct neighbors of a memory: nodes it links to and nodes that link to it.
     #[tool(
-        description = "One hop in and out from memory `id`. Optional `kind` filter. TOON object: `outgoing` and `incoming` rows (`id`, `kind`, `memory_type`, `summary`). Fetch full records with `memory_list(ids=[...])`."
+        description = "One hop in and out from memory `id`. Optional `kind` filter. TOON object: `outgoing` and `incoming` rows (`id`, `kind`, `memory_type`, `summary`). Up to 250 rows each; check `outgoing_truncated` and `incoming_truncated`. Fetch full records with `memory_list(ids=[...])`."
     )]
     async fn memory_neighbors(
         &self,
         Parameters(p): Parameters<NeighborsParams>,
     ) -> Result<CallToolResult, McpError> {
         let Some(store) = self.store_if_present().await? else {
-            return tool_ok(serde_json::json!({"outgoing": [], "incoming": []}));
+            return tool_ok(neighbors_json(Default::default()));
         };
         let neighbors = store
             .neighbors(p.id, p.kind.as_deref())
@@ -441,7 +441,7 @@ impl MemServer {
 
     /// BFS traversal from a starting memory node.
     #[tool(
-        description = "Walk graph breadth-first from `start_id` up to `depth`. `direction`: `out` (default, outgoing), `in` (incoming), `both`. Optional `kind` filter. TOON object: compact `nodes`, traversed `edges`. Fetch full records with `memory_list(ids=[...])`."
+        description = "Walk graph breadth-first from `start_id` up to `depth`. `direction`: `out` (default, outgoing), `in` (incoming), `both`. Optional `kind` filter. TOON object: up to 250 compact `nodes`, 500 unique `edges`, and `truncated`. Fetch full records with `memory_list(ids=[...])`."
     )]
     async fn memory_traverse(
         &self,
@@ -452,7 +452,10 @@ impl MemServer {
             return tool_err("depth must be between 1 and 5");
         }
         let Some(store) = self.store_if_present().await? else {
-            return tool_ok(serde_json::json!({"start_id": p.start_id, "nodes": [], "edges": []}));
+            return tool_ok(traverse_json(TraverseResult {
+                start_id: p.start_id,
+                ..Default::default()
+            }));
         };
         let direction = p.direction.unwrap_or_default();
         let result = store

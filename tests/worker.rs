@@ -753,6 +753,107 @@ fn stdio_stats_rejects_dangling_database_symlink() {
     server.shutdown();
 }
 
+#[tokio::test]
+async fn cli_and_mcp_report_graph_truncation() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().canonicalize().unwrap().join("fixture");
+    fs::create_dir(&project).unwrap();
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let db_path = fixture_db_path(&project, db_dir.path());
+    let log = db_dir.path().join("graph-truncation.log");
+    let mut server = ServerProcess::start(&project, db_dir.path(), &log);
+    server.initialize();
+    let cli = |args: &[&str]| -> Value {
+        let output = fixture_command(env!("CARGO_BIN_EXE_memlite"))
+            .args(["tool", "--format", "json", "--project-path"])
+            .arg(&project)
+            .arg("--db-dir")
+            .arg(db_dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let mut check = |args: &[&str], tool, params| -> Value {
+        let response = server.call_tool(&json!({}), tool, params);
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        let result: Value = serde_toon::from_str(text).unwrap();
+        let expected = cli(args);
+        let mut compact = expected.as_object().unwrap().clone();
+        compact.retain(|_, value| value.as_array().is_none_or(|rows| !rows.is_empty()));
+        assert_eq!(Value::Object(compact), result);
+        expected
+    };
+    let neighbors = ["neighbors", "1"];
+    let traverse = ["traverse", "1", "--depth", "1"];
+    assert_eq!(
+        check(&neighbors, "memory_neighbors", json!({"id": 1})),
+        json!({"outgoing": [], "incoming": [], "outgoing_truncated": false, "incoming_truncated": false}),
+    );
+    assert_eq!(
+        check(
+            &traverse,
+            "memory_traverse",
+            json!({"start_id": 1, "depth": 1})
+        ),
+        json!({"start_id": 1, "nodes": [], "edges": [], "truncated": false}),
+    );
+    assert!(!db_path.exists());
+
+    // Seeding both sides of the row limit without loading an embedding model
+    fs::File::create(&db_path).unwrap();
+    assert_eq!(cli(&["stats"])["total_memories"], 0);
+    let db = libsql::Builder::new_local(&db_path).build().await.unwrap();
+    db.connect()
+        .unwrap()
+        .execute_batch(
+            "with recursive series(n) as (
+                 values (1) union all select n + 1 from series where n < 252
+             )
+             insert into memories (id, content, summary, created_at, updated_at, type)
+             select n, '', 'node ' || n, 0, 0, 'issue' from series;
+             insert into memory_relations (from_id, to_id, kind)
+             select 1, id, case when id <= 250 then 'link' else 'other' end from memories where id >= 2;
+             insert into memory_relations (from_id, to_id, kind)
+             select id, 1, 'link' from memories where id >= 3;",
+        )
+        .await
+        .unwrap();
+
+    let result = check(&neighbors, "memory_neighbors", json!({"id": 1}));
+    assert_eq!(result["outgoing"].as_array().unwrap().len(), 250);
+    assert_eq!(result["outgoing"][249]["id"], 251);
+    assert_eq!(result["incoming"].as_array().unwrap().len(), 250);
+    assert_eq!(result["outgoing_truncated"], true);
+    assert_eq!(result["incoming_truncated"], false);
+    let result = check(
+        &["neighbors", "1", "--kind", "other"],
+        "memory_neighbors",
+        json!({"id": 1, "kind": "other"}),
+    );
+    assert_eq!(result["outgoing"][1]["id"], 252);
+    assert_eq!(result["outgoing_truncated"], false);
+    assert_eq!(result["incoming"], json!([]));
+
+    for (kind, truncated) in [(None, true), (Some("link"), false)] {
+        let mut args = traverse.to_vec();
+        let mut params = json!({"start_id": 1, "depth": 1});
+        if let Some(kind) = kind {
+            args.extend(["--kind", kind]);
+            params["kind"] = json!(kind);
+        }
+        let result = check(&args, "memory_traverse", params);
+        assert_eq!(result["nodes"].as_array().unwrap().len(), 250);
+        assert_eq!(result["nodes"][0]["id"], 1);
+        assert_eq!(result["nodes"][249]["id"], 250);
+        assert_eq!(result["edges"].as_array().unwrap().len(), 249);
+        assert_eq!(result["truncated"], truncated);
+    }
+    server.shutdown();
+}
+
 #[test]
 fn stdio_rejects_invalid_graph_bounds_and_enums_with_or_without_database() {
     let root = tempfile::tempdir().unwrap();

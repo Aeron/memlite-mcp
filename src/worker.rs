@@ -28,7 +28,7 @@ use crate::{
 };
 
 // Bumping when tool schemas or behavior cannot be served safely by an older worker
-const WORKER_PROTOCOL: u32 = 5;
+const WORKER_PROTOCOL: u32 = 6;
 const RESTART_PEERS: &str = "; restart all MemLite peers with the same version";
 const MAX_HANDSHAKE_BYTES: usize = 64 * 1024;
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

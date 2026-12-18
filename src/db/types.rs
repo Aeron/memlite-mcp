@@ -477,11 +477,16 @@ pub struct NeighborInfo {
 }
 
 /// Immediate in-neighbors and out-neighbors of a single memory node.
+#[derive(Default)]
 pub struct Neighbors {
     /// Nodes this memory links to (outgoing edges).
     pub outgoing: Vec<NeighborInfo>,
     /// Nodes that link to this memory (incoming edges).
     pub incoming: Vec<NeighborInfo>,
+    /// Whether matching outgoing edges were omitted.
+    pub outgoing_truncated: bool,
+    /// Whether matching incoming edges were omitted.
+    pub incoming_truncated: bool,
 }
 
 /// Specifies which edge directions to follow during breadth-first graph traversal.
@@ -512,13 +517,16 @@ pub struct TraverseNode {
 }
 
 /// Result of a BFS graph traversal from a starting node.
+#[derive(Default)]
 pub struct TraverseResult {
-    /// Id of the node the traversal started from.
+    /// Identifier of the node the traversal started from.
     pub start_id: i64,
-    /// All discovered nodes, ordered by depth then id.
+    /// Returned nodes, ordered by depth then identifier.
     pub nodes: Vec<TraverseNode>,
-    /// All traversed edges as (from_id, to_id, kind), deduplicated.
+    /// Returned edges as (from_id, to_id, kind), deduplicated.
     pub edges: Vec<(i64, i64, String)>,
+    /// Whether the node or edge budget cut the traversal short.
+    pub truncated: bool,
 }
 
 /// One step along a path between two memory nodes.

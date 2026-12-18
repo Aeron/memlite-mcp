@@ -178,9 +178,11 @@ tag names consistent.
 
 ## memory_neighbors
 
-The tool returns a memory's immediate incoming and outgoing neighbors as
-compact selection rows: `{outgoing: [{id, kind, memory_type, summary}], incoming:
-[...]}`. Fetch selected full memories with `memory_list(ids=[...])`.
+The tool returns a memory's immediate neighbors in `outgoing` and `incoming`
+arrays. Each row contains `id`, `kind`, `memory_type`, and `summary`. Each array
+contains up to 250 rows ordered by kind, then memory identifier. The tool sets
+`outgoing_truncated` or `incoming_truncated` when that direction has more
+matching rows. Fetch selected full memories with `memory_list(ids=[...])`.
 
 | Parameter | Required | Description |
 |---|---|---|
@@ -190,7 +192,9 @@ compact selection rows: `{outgoing: [{id, kind, memory_type, summary}], incoming
 ## memory_traverse
 
 The tool traverses the graph breadth first from a start memory and returns
-`{start_id, nodes: [{id, depth, via_kind, memory_type, summary}], edges}`.
+`{start_id, nodes: [{id, depth, via_kind, memory_type, summary}], edges, truncated}`.
+It stops and sets `truncated` if it encounters more than 250 nodes (including
+the start) or 500 unique edges within the requested depth.
 
 | Parameter | Required | Description |
 |---|---|---|

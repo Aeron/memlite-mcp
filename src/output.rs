@@ -98,6 +98,8 @@ pub(crate) fn neighbors_json(neighbors: Neighbors) -> serde_json::Value {
     serde_json::json!({
         "outgoing": neighbors.outgoing.into_iter().map(neighbor_json).collect::<Vec<_>>(),
         "incoming": neighbors.incoming.into_iter().map(neighbor_json).collect::<Vec<_>>(),
+        "outgoing_truncated": neighbors.outgoing_truncated,
+        "incoming_truncated": neighbors.incoming_truncated,
     })
 }
 
@@ -127,7 +129,12 @@ pub(crate) fn traverse_json(result: TraverseResult) -> serde_json::Value {
             serde_json::json!({"from_id": from_id, "to_id": to_id, "kind": kind})
         })
         .collect();
-    serde_json::json!({"start_id": result.start_id, "nodes": nodes, "edges": edges})
+    serde_json::json!({
+        "start_id": result.start_id,
+        "nodes": nodes,
+        "edges": edges,
+        "truncated": result.truncated,
+    })
 }
 
 /// Converts an optional path into compact selection rows.

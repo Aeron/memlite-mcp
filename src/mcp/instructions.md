@@ -38,8 +38,8 @@ Call `memory_tags` first; reuse tags. Then `memory_search` for same concept. Dis
 
 Have identifiers, need connections? Use graph tools. Not for discovery from scratch:
 
-- `memory_neighbors`: immediate links from/to node
-- `memory_traverse`: BFS cluster from seed node
+- `memory_neighbors`: immediate links from/to node; check `outgoing_truncated` and `incoming_truncated`
+- `memory_traverse`: BFS cluster from seed node; check `truncated`
 - `memory_path`: how two nodes connect; trace cause/decision chains
 - `memory_hubs`: most-connected nodes; orientation on unfamiliar project
 - `memory_stats`: graph shape overview

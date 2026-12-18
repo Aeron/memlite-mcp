@@ -9,7 +9,7 @@ use crate::{
     db::{
         BatchInsertItem, FilterOptions, MemoryAttrOutcome, MemoryAttrPhase, MemoryAttrPriority,
         MemoryAttrSeverity, MemoryAttrs, MemoryStatus, MemoryStore, MemoryType, SearchCutoffs,
-        TraverseDirection, UpdateOptions, store::database_file_exists,
+        TraverseDirection, TraverseResult, UpdateOptions, store::database_file_exists,
         validate_unique_relation_targets,
     },
     embedding::EmbeddingService,
@@ -695,7 +695,7 @@ async fn revalidate(config: &Config, format: OutputFormat, args: RevalidateArgs)
 
 async fn neighbors(config: &Config, format: OutputFormat, args: NeighborsArgs) -> Result<()> {
     let Some(store) = open_store(config, false).await? else {
-        return write_value(format, json!({"outgoing": [], "incoming": []}));
+        return write_value(format, neighbors_json(Default::default()));
     };
     let result = store.neighbors(args.id, args.kind.as_deref()).await?;
     write_value(format, neighbors_json(result))
@@ -709,7 +709,10 @@ async fn traverse(config: &Config, format: OutputFormat, args: TraverseArgs) -> 
     let Some(store) = open_store(config, false).await? else {
         return write_value(
             format,
-            json!({"start_id": args.start_id, "nodes": [], "edges": []}),
+            traverse_json(TraverseResult {
+                start_id: args.start_id,
+                ..Default::default()
+            }),
         );
     };
     let direction = args.direction.unwrap_or_default();

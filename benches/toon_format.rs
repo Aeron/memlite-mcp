@@ -51,7 +51,10 @@ fn neighbors_payload() -> Value {
             })
             .collect()
     };
-    json!({"outgoing": rows(0), "incoming": rows(10)})
+    json!({
+        "outgoing": rows(0), "incoming": rows(10),
+        "outgoing_truncated": false, "incoming_truncated": false,
+    })
 }
 
 fn traverse_payload() -> Value {
@@ -69,7 +72,7 @@ fn traverse_payload() -> Value {
     let edges: Vec<_> = (1..20)
         .map(|i| json!({"from_id": i, "to_id": i + 1, "kind": "related_to"}))
         .collect();
-    json!({"start_id": 1, "nodes": nodes, "edges": edges})
+    json!({"start_id": 1, "nodes": nodes, "edges": edges, "truncated": false})
 }
 
 fn path_payload() -> Value {

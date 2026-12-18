@@ -22,6 +22,9 @@ use super::types::{
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 const VECTOR_INDEX_NAME: &str = "memories_embedding_idx";
+const NEIGHBOR_LIMIT: usize = 250;
+const TRAVERSE_NODE_LIMIT: usize = 250;
+const TRAVERSE_EDGE_LIMIT: usize = 500;
 
 /// Checks for a regular database file without following symlinks.
 pub(crate) fn database_file_exists(path: &Path) -> Result<bool> {
@@ -691,90 +694,65 @@ impl MemoryStore {
         Ok(affected)
     }
 
-    /// Returns the immediate neighbors of a memory node, with optional kind filtering.
-    ///
-    /// Both outgoing (this node -> others) and incoming (others -> this node) edges are
-    /// returned. When `kind_filter` is supplied, only edges with that exact kind are included.
+    /// Returns up to 250 immediate neighbors in each direction after applying the kind filter.
     pub async fn neighbors(&self, id: i64, kind_filter: Option<&str>) -> Result<Neighbors> {
         let tx = self.read_transaction().await?;
-        let conn = &tx;
-
-        // Outgoing: this memory -> others
-        let (out_sql, out_params): (&str, Vec<Value>) = if let Some(kf) = kind_filter {
-            (
-                "select to_id, kind from memory_relations where from_id = ? and kind = ? order by kind",
-                vec![Value::Integer(id), Value::Text(kf.to_owned())],
-            )
-        } else {
-            (
-                "select to_id, kind from memory_relations where from_id = ? order by kind",
-                vec![Value::Integer(id)],
-            )
+        let read_pairs = async |anchor, other| -> Result<_> {
+            let sql = format!(
+                "select {other}, kind from memory_relations
+                 where {anchor} = ?1 and (?2 is null or kind = ?2)
+                 order by kind, {other} limit ?3"
+            );
+            let mut rows = tx
+                .query(
+                    &sql,
+                    libsql::params![id, kind_filter, NEIGHBOR_LIMIT as i64 + 1],
+                )
+                .await?;
+            let mut pairs: Vec<(i64, String)> = Vec::new();
+            while let Some(row) = rows.next().await? {
+                if pairs.len() == NEIGHBOR_LIMIT {
+                    return Ok((pairs, true));
+                }
+                pairs.push((row.get(0)?, row.get(1)?));
+            }
+            Ok((pairs, false))
         };
-        let mut out_pairs: Vec<(i64, String)> = Vec::new();
+        let (outgoing, outgoing_truncated) = read_pairs("from_id", "to_id").await?;
+        let (incoming, incoming_truncated) = read_pairs("to_id", "from_id").await?;
 
-        let mut rows = conn
-            .query(out_sql, libsql::params_from_iter(out_params))
-            .await?;
-        while let Some(row) = rows.next().await? {
-            out_pairs.push((row.get(0)?, row.get(1)?));
-        }
-
-        // Incoming: others -> this memory
-        let (in_sql, in_params): (&str, Vec<Value>) = if let Some(kf) = kind_filter {
-            (
-                "select from_id, kind from memory_relations where to_id = ? and kind = ? order by kind",
-                vec![Value::Integer(id), Value::Text(kf.to_owned())],
-            )
-        } else {
-            (
-                "select from_id, kind from memory_relations where to_id = ? order by kind",
-                vec![Value::Integer(id)],
-            )
-        };
-        let mut in_pairs: Vec<(i64, String)> = Vec::new();
-
-        let mut rows = conn
-            .query(in_sql, libsql::params_from_iter(in_params))
-            .await?;
-        while let Some(row) = rows.next().await? {
-            in_pairs.push((row.get(0)?, row.get(1)?));
-        }
-
-        // Fetching compact summaries for all referenced identifiers in one query
-        let unique_other_ids: std::collections::HashSet<i64> = out_pairs
+        // Fetching compact summaries only for the rows being returned
+        let unique_other_ids: HashSet<_> = outgoing
             .iter()
-            .map(|(oid, _)| *oid)
-            .chain(in_pairs.iter().map(|(oid, _)| *oid))
+            .chain(&incoming)
+            .map(|(id, _)| *id)
             .collect();
-        let all_other_ids: Vec<i64> = unique_other_ids.into_iter().collect();
-        let memory_map = fetch_memory_summaries_by_ids(conn, &all_other_ids).await?;
+        let all_other_ids: Vec<_> = unique_other_ids.into_iter().collect();
+        let memory_map = fetch_memory_summaries_by_ids(&tx, &all_other_ids).await?;
+        let hydrate = |pairs: Vec<(i64, String)>| {
+            pairs
+                .into_iter()
+                .map(|(other_id, kind)| NeighborInfo {
+                    memory: memory_map.get(&other_id).cloned(),
+                    other_id,
+                    kind,
+                })
+                .collect()
+        };
 
-        let outgoing = out_pairs
-            .into_iter()
-            .map(|(other_id, kind)| NeighborInfo {
-                memory: memory_map.get(&other_id).cloned(),
-                other_id,
-                kind,
-            })
-            .collect();
-        let incoming = in_pairs
-            .into_iter()
-            .map(|(other_id, kind)| NeighborInfo {
-                memory: memory_map.get(&other_id).cloned(),
-                other_id,
-                kind,
-            })
-            .collect();
-
-        Ok(Neighbors { outgoing, incoming })
+        Ok(Neighbors {
+            outgoing: hydrate(outgoing),
+            incoming: hydrate(incoming),
+            outgoing_truncated,
+            incoming_truncated,
+        })
     }
 
     /// Runs a BFS from `start_id`, following edges up to `max_depth` hops.
     ///
     /// `direction` controls which edges are followed: outgoing, incoming, or both.
     /// `kind_filter` restricts traversal to edges with that exact kind label.
-    /// Depth is capped at 5 regardless of the supplied value.
+    /// Depth is capped at 5. The result holds up to 250 nodes and 500 edges.
     pub async fn traverse(
         &self,
         start_id: i64,
@@ -786,94 +764,63 @@ impl MemoryStore {
         let conn = &tx;
         let max_depth = max_depth.min(5);
 
-        // visited: id -> (depth, via_kind used to first reach this node)
-        let mut visited: std::collections::HashMap<i64, (u32, Option<String>)> =
-            std::collections::HashMap::new();
-        visited.insert(start_id, (0, None));
-        // edges: (from_id, to_id, kind), deduplicated at the end
-        let mut edges: std::collections::HashSet<(i64, i64, String)> =
-            std::collections::HashSet::new();
-        let mut frontier: Vec<i64> = vec![start_id];
+        let mut visited = std::collections::HashMap::from([(start_id, (0, None))]);
+        let mut edges = HashSet::new();
+        let mut frontier = vec![start_id];
+        let mut truncated = false;
 
-        for depth in 1..=max_depth {
+        'bfs: for depth in 1..=max_depth {
             if frontier.is_empty() {
                 break;
             }
-            let placeholders = vec!["?"; frontier.len()].join(", ");
-            // next_nodes: (new_id, via_kind); may contain duplicates, deduped via visited check
-            let mut next_nodes: Vec<(i64, String)> = Vec::new();
+            let frontier_json = serde_json::to_string(&frontier)?;
+            let mut next_frontier = Vec::new();
 
-            // Outgoing edges from frontier nodes
-            if matches!(direction, TraverseDirection::Out | TraverseDirection::Both) {
-                let sql = if kind_filter.is_some() {
-                    format!(
-                        "select from_id, to_id, kind from memory_relations where from_id in ({placeholders}) and kind = ?"
-                    )
-                } else {
-                    format!(
-                        "select from_id, to_id, kind from memory_relations where from_id in ({placeholders})"
-                    )
-                };
-                let mut params: Vec<Value> =
-                    frontier.iter().map(|&fid| Value::Integer(fid)).collect();
-                if let Some(kf) = kind_filter {
-                    params.push(Value::Text(kf.to_owned()));
-                }
-
-                let mut rows = conn.query(&sql, libsql::params_from_iter(params)).await?;
-                while let Some(row) = rows.next().await? {
-                    let from_id: i64 = row.get(0)?;
-                    let to_id: i64 = row.get(1)?;
-                    let kind: String = row.get(2)?;
-                    if !visited.contains_key(&to_id) {
-                        next_nodes.push((to_id, kind.clone()));
+            // Considering outgoing edges first within each layer, then incoming edges
+            for outgoing in [true, false] {
+                let (anchor, other) = match (outgoing, direction) {
+                    (true, TraverseDirection::Out | TraverseDirection::Both) => {
+                        ("from_id", "to_id")
                     }
-                    edges.insert((from_id, to_id, kind));
-                }
-            }
-
-            // Incoming edges to frontier nodes
-            if matches!(direction, TraverseDirection::In | TraverseDirection::Both) {
-                let sql = if kind_filter.is_some() {
-                    format!(
-                        "select from_id, to_id, kind from memory_relations where to_id in ({placeholders}) and kind = ?"
-                    )
-                } else {
-                    format!(
-                        "select from_id, to_id, kind from memory_relations where to_id in ({placeholders})"
-                    )
-                };
-                let mut params: Vec<Value> =
-                    frontier.iter().map(|&fid| Value::Integer(fid)).collect();
-                if let Some(kf) = kind_filter {
-                    params.push(Value::Text(kf.to_owned()));
-                }
-
-                let mut rows = conn.query(&sql, libsql::params_from_iter(params)).await?;
-                while let Some(row) = rows.next().await? {
-                    let from_id: i64 = row.get(0)?;
-                    let to_id: i64 = row.get(1)?;
-                    let kind: String = row.get(2)?;
-
-                    // New node when traversing backwards is the from_id
-                    if !visited.contains_key(&from_id) {
-                        next_nodes.push((from_id, kind.clone()));
+                    (false, TraverseDirection::In | TraverseDirection::Both) => {
+                        ("to_id", "from_id")
                     }
-
-                    edges.insert((from_id, to_id, kind));
+                    _ => continue,
+                };
+                let sql = format!(
+                    "select from_id, to_id, kind from memory_relations
+                     where {anchor} in (select value from json_each(?1))
+                       and (?2 is null or kind = ?2)
+                     order by {anchor}, {other}, kind"
+                );
+                let mut rows = conn
+                    .query(&sql, libsql::params![frontier_json.as_str(), kind_filter])
+                    .await?;
+                while let Some(row) = rows.next().await? {
+                    let edge = (
+                        row.get::<i64>(0)?,
+                        row.get::<i64>(1)?,
+                        row.get::<String>(2)?,
+                    );
+                    if edges.contains(&edge) {
+                        continue;
+                    }
+                    let neighbor = if outgoing { edge.1 } else { edge.0 };
+                    let discover = !visited.contains_key(&neighbor);
+                    if edges.len() == TRAVERSE_EDGE_LIMIT
+                        || (discover && visited.len() == TRAVERSE_NODE_LIMIT)
+                    {
+                        truncated = true;
+                        break 'bfs;
+                    }
+                    if discover {
+                        visited.insert(neighbor, (depth, Some(edge.2.clone())));
+                        next_frontier.push(neighbor);
+                    }
+                    edges.insert(edge);
                 }
             }
-
-            // Dedup and add to frontier
-            let mut new_frontier: Vec<i64> = Vec::new();
-            let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
-            for (new_id, via_kind) in next_nodes {
-                if !visited.contains_key(&new_id) && seen.insert(new_id) {
-                    visited.insert(new_id, (depth, Some(via_kind)));
-                    new_frontier.push(new_id);
-                }
-            }
-            frontier = new_frontier;
+            frontier = next_frontier;
         }
 
         // Fetching compact summaries for all discovered nodes
@@ -899,6 +846,7 @@ impl MemoryStore {
             start_id,
             nodes,
             edges: edge_vec,
+            truncated,
         })
     }
 
@@ -3021,6 +2969,42 @@ mod tests {
         assert_eq!(path.len(), 2);
         assert_eq!(path[0].memory.summary, "source summary");
         assert_eq!(path[1].memory.summary, "target\0summary");
+    }
+
+    #[tokio::test]
+    async fn traversal_limits_unique_edges_in_both_directions() {
+        let (store, _tmp) = fresh().await;
+        let writer = store.write_conn.lock().await;
+        writer
+            .execute(
+                "with recursive series(n) as (
+                     values (1) union all select n + 1 from series where n < 23
+                 )
+                 insert into memories (id, content, summary, created_at, updated_at)
+                 select n, '', '', 0, 0 from series",
+                (),
+            )
+            .await
+            .unwrap();
+        for count in [TRAVERSE_EDGE_LIMIT, TRAVERSE_EDGE_LIMIT + 1] {
+            writer
+                .execute(
+                    "insert or ignore into memory_relations (from_id, to_id, kind)
+                     select a.id, b.id, 'link' from memories a cross join memories b
+                     where a.id != b.id order by a.id, b.id limit ?",
+                    libsql::params![count as i64],
+                )
+                .await
+                .unwrap();
+            let result = store
+                .traverse(1, 2, Some("link"), TraverseDirection::Both)
+                .await
+                .unwrap();
+            assert_eq!(result.nodes.len(), 23);
+            assert_eq!(result.edges.len(), TRAVERSE_EDGE_LIMIT);
+            assert!(result.edges.windows(2).all(|pair| pair[0] < pair[1]));
+            assert_eq!(result.truncated, count > TRAVERSE_EDGE_LIMIT);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
