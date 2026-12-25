@@ -14,7 +14,7 @@ use super::helpers::{
 use super::hybrid;
 #[cfg(test)]
 use super::options::InsertOptions;
-use super::options::{FilterOptions, SearchCutoffs, UpdateOptions};
+use super::options::{FilterOptions, ListOrder, SearchCutoffs, UpdateOptions};
 use super::types::{
     BatchInsertItem, CompactMemory, GraphStats, HubEntry, Memory, NeighborInfo, Neighbors,
     PathStep, TraverseDirection, TraverseNode, TraverseResult,
@@ -355,7 +355,7 @@ impl MemoryStore {
         Ok((results, scanned))
     }
 
-    /// Returns memories ordered by creation time, newest first.
+    /// Returns memories ordered by the selected timestamp, newest first.
     ///
     /// Optionally pre-filters by identifiers, tags, type, attrs, or refs.
     pub async fn list(
@@ -363,9 +363,11 @@ impl MemoryStore {
         filter: FilterOptions<'_>,
         limit: u32,
         offset: u32,
+        order: ListOrder,
     ) -> Result<Vec<Memory>> {
         let mut params: Vec<Value> = Vec::new();
         let where_sql = build_where(&filter, &mut params)?;
+        let order_column = order.column();
         params.push(Value::Integer(limit as i64));
         params.push(Value::Integer(offset as i64));
 
@@ -376,7 +378,7 @@ impl MemoryStore {
                 confidence, decay_rate, last_seen_at, type, relations, refs, attrs
             from memories
             {where_sql}
-            order by created_at desc, rowid desc
+            order by {order_column} desc, rowid desc
             limit ? offset ?"
         );
         let mut rows = self
@@ -398,9 +400,11 @@ impl MemoryStore {
         filter: FilterOptions<'_>,
         limit: u32,
         offset: u32,
+        order: ListOrder,
     ) -> Result<Vec<CompactMemory>> {
         let mut params: Vec<Value> = Vec::new();
         let where_sql = build_where(&filter, &mut params)?;
+        let order_column = order.column();
         params.push(Value::Integer(limit as i64));
         params.push(Value::Integer(offset as i64));
 
@@ -410,7 +414,7 @@ impl MemoryStore {
                 confidence, decay_rate, last_seen_at, type, relations, refs, attrs
             from memories
             {where_sql}
-            order by created_at desc, rowid desc
+            order by {order_column} desc, rowid desc
             limit ? offset ?"
         );
         let mut rows = self
@@ -1302,7 +1306,10 @@ mod tests {
     #[tokio::test]
     async fn list_empty_store() {
         let (store, _tmp) = fresh().await;
-        let rows = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert!(rows.is_empty());
     }
 
@@ -1322,7 +1329,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let rows = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1);
         let m = &rows[0];
         assert_eq!(m.id, id);
@@ -1366,7 +1376,7 @@ mod tests {
             .unwrap();
 
         let rows = store
-            .list_compact(FilterOptions::default(), 10, 0)
+            .list_compact(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
             .await
             .unwrap();
 
@@ -1391,7 +1401,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let rows = store.list(FilterOptions::default(), 1, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(rows[0].confidence, 0.7);
         assert_eq!(rows[0].decay_rate, 0.01);
     }
@@ -1405,8 +1418,14 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let page0 = store.list(FilterOptions::default(), 3, 0).await.unwrap();
-        let page1 = store.list(FilterOptions::default(), 3, 3).await.unwrap();
+        let page0 = store
+            .list(FilterOptions::default(), 3, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
+        let page1 = store
+            .list(FilterOptions::default(), 3, 3, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(page0.len(), 3);
         assert_eq!(page1.len(), 2);
         let ids0: Vec<i64> = page0.iter().map(|m| m.id).collect();
@@ -1441,6 +1460,7 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -1456,6 +1476,7 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -1470,6 +1491,7 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -1486,7 +1508,7 @@ mod tests {
         assert!(store.delete(id).await.unwrap());
         assert!(
             store
-                .list(FilterOptions::default(), 10, 0)
+                .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
                 .await
                 .unwrap()
                 .is_empty()
@@ -1521,7 +1543,10 @@ mod tests {
             .execute("vacuum", ())
             .await
             .unwrap();
-        let memories = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let memories = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(memories.len(), 1);
         assert_eq!(memories[0].id, surviving);
         assert!(store.delete(surviving).await.unwrap());
@@ -1582,6 +1607,7 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -1595,6 +1621,7 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -1605,7 +1632,10 @@ mod tests {
             tags: Some(&["bug".into(), "bug".into(), "config".into()]),
             ..Default::default()
         };
-        let matches = store.list(repeated, 10, 0).await.unwrap();
+        let matches = store
+            .list(repeated, 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].content, "a");
         let compact = store
@@ -1616,6 +1646,7 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -1630,6 +1661,7 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -1740,7 +1772,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            store.list(FilterOptions::default(), 1, 0).await.unwrap()[0].tags,
+            store
+                .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+                .await
+                .unwrap()[0]
+                .tags,
             ["rust"]
         );
 
@@ -1755,7 +1791,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            store.list(FilterOptions::default(), 1, 0).await.unwrap()[0].tags,
+            store
+                .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+                .await
+                .unwrap()[0]
+                .tags,
             ["go"]
         );
         assert_eq!(store.tags().await.unwrap(), [("go".into(), 1)]);
@@ -1782,7 +1822,11 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            store.list(FilterOptions::default(), 1, 0).await.unwrap()[0].content,
+            store
+                .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+                .await
+                .unwrap()[0]
+                .content,
             "new"
         );
         let results = store
@@ -1806,9 +1850,13 @@ mod tests {
             .insert("old", &V1, InsertOptions::default())
             .await
             .unwrap();
-        let before =
-            serde_json::to_value(store.list(FilterOptions::default(), 1, 0).await.unwrap())
-                .unwrap();
+        let before = serde_json::to_value(
+            store
+                .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let error = store
             .update(
                 id,
@@ -1826,8 +1874,13 @@ mod tests {
             "replacement content requires an embedding"
         );
         assert_eq!(
-            serde_json::to_value(store.list(FilterOptions::default(), 1, 0).await.unwrap(),)
-                .unwrap(),
+            serde_json::to_value(
+                store
+                    .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap(),
             before
         );
         assert!(store.tags().await.unwrap().is_empty());
@@ -1859,7 +1912,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.to_string(), "summary must not be blank");
         assert_eq!(
-            store.list(FilterOptions::default(), 1, 0).await.unwrap()[0].summary,
+            store
+                .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+                .await
+                .unwrap()[0]
+                .summary,
             "summ"
         );
     }
@@ -1889,7 +1946,10 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            store.list(FilterOptions::default(), 1, 0).await.unwrap()[0]
+            store
+                .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+                .await
+                .unwrap()[0]
                 .context
                 .is_none()
         );
@@ -1943,7 +2003,10 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let m = &store.list(FilterOptions::default(), 1, 0).await.unwrap()[0];
+        let m = &store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap()[0];
         assert_eq!(m.confidence, 0.6);
         assert_eq!(m.decay_rate, 0.02);
 
@@ -1963,7 +2026,10 @@ mod tests {
                     .await
                     .unwrap()
             );
-            let rows = store.list(FilterOptions::default(), 1, 0).await.unwrap();
+            let rows = store
+                .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+                .await
+                .unwrap();
             assert_eq!(rows[0].confidence, expected_confidence);
             assert_eq!(rows[0].decay_rate, expected_decay_rate);
         }
@@ -1976,9 +2042,13 @@ mod tests {
             .insert("old", &V1, InsertOptions::default())
             .await
             .unwrap();
-        let before =
-            serde_json::to_value(store.list(FilterOptions::default(), 1, 0).await.unwrap())
-                .unwrap();
+        let before = serde_json::to_value(
+            store
+                .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             for (field, confidence, decay_rate) in
                 [("confidence", value, 0.0), ("decay_rate", 1.0, value)]
@@ -2000,7 +2070,10 @@ mod tests {
                 assert_eq!(error.to_string(), format!("{field} must be finite"));
                 assert_eq!(
                     serde_json::to_value(
-                        store.list(FilterOptions::default(), 1, 0).await.unwrap(),
+                        store
+                            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+                            .await
+                            .unwrap(),
                     )
                     .unwrap(),
                     before
@@ -2028,7 +2101,11 @@ mod tests {
             .insert("x", &V1, InsertOptions::default())
             .await
             .unwrap();
-        let before = store.list(FilterOptions::default(), 1, 0).await.unwrap()[0].last_seen_at;
+        let before = store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap()[0]
+            .last_seen_at;
         // Small sleep so the new timestamp is strictly greater
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         store
@@ -2042,7 +2119,11 @@ mod tests {
             )
             .await
             .unwrap();
-        let after = store.list(FilterOptions::default(), 1, 0).await.unwrap()[0].last_seen_at;
+        let after = store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap()[0]
+            .last_seen_at;
         assert!(after > before, "last_seen_at should increase after update");
     }
 
@@ -2061,7 +2142,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let m = &store.list(FilterOptions::default(), 1, 0).await.unwrap()[0];
+        let m = &store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap()[0];
         assert_eq!(m.effective_confidence(), 0.8);
     }
 
@@ -2091,7 +2175,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let m = &store.list(FilterOptions::default(), 1, 0).await.unwrap()[0];
+        let m = &store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap()[0];
         // 30 days * 0.5/day = 15 decay: 1.0 - 15 = -14, clamped to 0.0
         assert_eq!(m.effective_confidence(), 0.0);
     }
@@ -2103,7 +2190,10 @@ mod tests {
             .insert("x", &V1, InsertOptions::default())
             .await
             .unwrap();
-        let m = &store.list(FilterOptions::default(), 1, 0).await.unwrap()[0];
+        let m = &store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap()[0];
         assert_eq!(m.age_days(), 0);
     }
 
@@ -2413,6 +2503,7 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -2427,13 +2518,17 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].content, "known defect");
 
-        let all = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let all = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(all.len(), 3);
     }
 
@@ -2461,7 +2556,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let rows = store.list(FilterOptions::default(), 1, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(rows[0].memory_type, Some(MemoryType::Project));
     }
 
@@ -2482,7 +2580,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let rows = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, id);
         assert_eq!(rows[0].attrs.status, Some(MemoryStatus::Open));
@@ -2532,6 +2633,7 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -2546,13 +2648,17 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].content, "resolved issue");
 
-        let all = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let all = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(all.len(), 3);
     }
 
@@ -2589,7 +2695,10 @@ mod tests {
             .unwrap();
         assert!(updated);
 
-        let rows = store.list(FilterOptions::default(), 1, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(rows[0].attrs.status, Some(MemoryStatus::Resolved));
     }
 
@@ -2622,7 +2731,7 @@ mod tests {
         assert_eq!(error.to_string(), "summary must not be blank");
         assert!(
             store
-                .list(FilterOptions::default(), 1, 0)
+                .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
                 .await
                 .unwrap()
                 .is_empty()
@@ -2660,7 +2769,10 @@ mod tests {
                 assert_eq!(error.to_string(), format!("{field} must be finite"));
             }
         }
-        let rows = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, target_id);
         assert!(store.tags().await.unwrap().is_empty());
@@ -2694,7 +2806,10 @@ mod tests {
             })
             .collect();
         let ids = store.insert_batch(items).await.unwrap();
-        let rows = store.list(FilterOptions::default(), 2, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 2, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(rows[0].id, ids[1]);
         assert_eq!((rows[0].confidence, rows[0].decay_rate), (0.0, 1.0));
         assert_eq!(rows[1].id, ids[0]);
@@ -2743,17 +2858,24 @@ mod tests {
         assert!(ids[0] > 0);
         assert!(ids[1] > ids[0]);
 
-        let rows = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         // list returns newest-first, so second item is at index 0
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, ids[1]);
         assert_eq!(rows[1].id, ids[0]);
         assert_eq!(
-            store.list(FilterOptions::default(), 1, 1).await.unwrap()[0].id,
+            store
+                .list(FilterOptions::default(), 1, 1, ListOrder::CreatedAt)
+                .await
+                .unwrap()[0]
+                .id,
             ids[0]
         );
         let compact = store
-            .list_compact(FilterOptions::default(), 2, 0)
+            .list_compact(FilterOptions::default(), 2, 0, ListOrder::CreatedAt)
             .await
             .unwrap();
         assert_eq!(
@@ -2788,7 +2910,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let rows = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(rows[0].id, id);
         assert_eq!(rows[0].attrs.severity, Some(MemoryAttrSeverity::Critical));
     }
@@ -2837,13 +2962,17 @@ mod tests {
                 },
                 10,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
         assert_eq!(critical.len(), 1);
         assert_eq!(critical[0].content, "critical bug");
 
-        let all = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let all = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(all.len(), 3);
     }
 
@@ -2877,7 +3006,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let rows = store.list(FilterOptions::default(), 1, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert_eq!(rows[0].attrs.severity, Some(MemoryAttrSeverity::High));
     }
 
@@ -2907,7 +3039,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let rows = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         let source = rows.iter().find(|m| m.id == id).unwrap();
         let mut expected = std::collections::BTreeMap::new();
         expected.insert(target_id.to_string(), "caused_by".to_owned());
@@ -3206,7 +3341,7 @@ mod tests {
         assert!(error.to_string().contains("missing memory identifiers"));
         assert!(
             store
-                .list(FilterOptions::default(), 10, 0)
+                .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
                 .await
                 .unwrap()
                 .is_empty()
@@ -3242,6 +3377,7 @@ mod tests {
                 },
                 1,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -3263,7 +3399,10 @@ mod tests {
             .insert("no links", &V1, InsertOptions::default())
             .await
             .unwrap();
-        let rows = store.list(FilterOptions::default(), 10, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 10, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert!(
             rows.iter()
                 .find(|m| m.id == id)
@@ -3321,6 +3460,7 @@ mod tests {
                 },
                 1,
                 0,
+                ListOrder::CreatedAt,
             )
             .await
             .unwrap();
@@ -3359,7 +3499,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let rows = store.list(FilterOptions::default(), 1, 0).await.unwrap();
+        let rows = store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert!(rows[0].relations.is_empty());
     }
 
@@ -3377,13 +3520,19 @@ mod tests {
             .insert("x", &V1, InsertOptions::default())
             .await
             .unwrap();
-        let before = store.list(FilterOptions::default(), 1, 0).await.unwrap();
+        let before = store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         let before_last_seen = before[0].last_seen_at;
         let before_updated = before[0].updated_at;
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         let count = store.revalidate_batch(&[id]).await.unwrap();
         assert_eq!(count, 1);
-        let after = store.list(FilterOptions::default(), 1, 0).await.unwrap();
+        let after = store
+            .list(FilterOptions::default(), 1, 0, ListOrder::CreatedAt)
+            .await
+            .unwrap();
         assert!(
             after[0].last_seen_at > before_last_seen,
             "last_seen_at should increase after revalidate"

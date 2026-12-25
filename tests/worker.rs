@@ -854,6 +854,91 @@ async fn cli_and_mcp_report_graph_truncation() {
     server.shutdown();
 }
 
+#[tokio::test]
+async fn cli_and_mcp_list_open_tasks_by_updated_at() {
+    let root = tempfile::tempdir().unwrap();
+    let project_path = root.path().canonicalize().unwrap().join("fixture");
+    fs::create_dir(&project_path).unwrap();
+    let db_dir = tempfile::tempdir_in("/tmp").unwrap();
+    let db_path = fixture_db_path(&project_path, db_dir.path());
+    let log = db_dir.path().join("list-order.log");
+    let mut server = ServerProcess::start(&project_path, db_dir.path(), &log);
+    server.initialize();
+    let mut call = |name: &str, args| server.call_tool(&json!({}), name, args);
+
+    // Seeding tied timestamps without loading an embedding model
+    fs::File::create(&db_path).unwrap();
+    let stats = call("memory_stats", json!({}));
+    assert_eq!(stats["result"]["isError"], false, "{stats}");
+    let db = libsql::Builder::new_local(&db_path).build().await.unwrap();
+    db.connect()
+        .unwrap()
+        .execute(
+            "insert into memories (id, content, summary, created_at, updated_at, type, attrs)
+             values (1, 'old task', 'old task', 1, 1, 'task', ?1),
+                    (2, 'new task', 'new task', 2, 2, 'task', ?1),
+                    (3, 'tied task', 'tied task', 2, 2, 'task', ?1),
+                    (4, 'closed task', 'closed task', 3, 3, 'task', ?2)",
+            [r#"{"status":"open"}"#, r#"{"status":"resolved"}"#],
+        )
+        .await
+        .unwrap();
+    let updated = call("memory_update", json!({"id": 1, "summary": "handoff"}));
+    assert_eq!(updated["result"]["isError"], false, "{updated}");
+
+    let mut list = |args| {
+        let response = call("memory_list", args);
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("# "))
+            .map(|header| {
+                header
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse::<i64>()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let filter = json!({"memory_type": "task", "status": "open"});
+    assert_eq!(list(filter.clone()), [3, 2, 1]);
+    for include_content in [true, false] {
+        let mut args = filter.clone();
+        args["include_content"] = json!(include_content);
+        args["order_by"] = json!("updated_at");
+        assert_eq!(list(args.clone()), [1, 3, 2]);
+        args["limit"] = json!(1);
+        args["offset"] = json!(1);
+        assert_eq!(list(args), [3]);
+    }
+
+    let output = fixture_command(env!("CARGO_BIN_EXE_memlite"))
+        .args([
+            "tool",
+            "list",
+            "--format",
+            "json",
+            "--order-by",
+            "updated_at",
+        ])
+        .args(["--memory-type", "task", "--status", "open"])
+        .arg("--project-path")
+        .arg(&project_path)
+        .arg("--db-dir")
+        .arg(db_dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let ids: Vec<_> = rows.iter().map(|row| row["id"].as_i64().unwrap()).collect();
+    assert_eq!(ids, [1, 3, 2]);
+    server.shutdown();
+}
+
 #[test]
 fn stdio_rejects_invalid_graph_bounds_and_enums_with_or_without_database() {
     let root = tempfile::tempdir().unwrap();
@@ -907,6 +992,7 @@ fn stdio_rejects_invalid_graph_bounds_and_enums_with_or_without_database() {
                 ),
                 ("memory_list", json!({"memory_type": "invalid"})),
                 ("memory_list", json!({"status": "invalid"})),
+                ("memory_list", json!({"order_by": "invalid"})),
             ] {
                 let response = server.call_tool(&meta, tool, args);
                 assert_eq!(response["result"]["isError"], true, "{response}");

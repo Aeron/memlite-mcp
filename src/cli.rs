@@ -7,10 +7,10 @@ use serde_json::{Value, json};
 use crate::{
     config::Config,
     db::{
-        BatchInsertItem, FilterOptions, MemoryAttrOutcome, MemoryAttrPhase, MemoryAttrPriority,
-        MemoryAttrSeverity, MemoryAttrs, MemoryStatus, MemoryStore, MemoryType, SearchCutoffs,
-        TraverseDirection, TraverseResult, UpdateOptions, store::database_file_exists,
-        validate_unique_relation_targets,
+        BatchInsertItem, FilterOptions, ListOrder, MemoryAttrOutcome, MemoryAttrPhase,
+        MemoryAttrPriority, MemoryAttrSeverity, MemoryAttrs, MemoryStatus, MemoryStore, MemoryType,
+        SearchCutoffs, TraverseDirection, TraverseResult, UpdateOptions,
+        store::database_file_exists, validate_unique_relation_targets,
     },
     embedding::EmbeddingService,
     output::{
@@ -160,6 +160,10 @@ struct ListArgs {
     /// Maximum number of results.
     #[arg(long)]
     limit: Option<u32>,
+
+    /// Sort timestamp, newest first.
+    #[arg(long, value_enum, default_value_t)]
+    order_by: ListOrder,
 
     /// Zero-based pagination offset.
     #[arg(long)]
@@ -532,13 +536,15 @@ async fn list(config: &Config, format: OutputFormat, args: ListArgs) -> Result<(
         .min(100);
     let offset = args.offset.unwrap_or(0);
     if include_content {
-        let memories = store.list(filters, limit, offset).await?;
+        let memories = store.list(filters, limit, offset, args.order_by).await?;
         match format {
             OutputFormat::Text => write_text(&terminal_text(&render_list_results(&memories, true))),
             OutputFormat::Json => write_value(format, list_json(&memories, true)),
         }
     } else {
-        let memories = store.list_compact(filters, limit, offset).await?;
+        let memories = store
+            .list_compact(filters, limit, offset, args.order_by)
+            .await?;
         match format {
             OutputFormat::Text => {
                 write_text(&terminal_text(&render_compact_list_results(&memories)))

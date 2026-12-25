@@ -154,6 +154,7 @@ memlite tool list [ids...] [options]
 | `ids` | positional, repeatable | Exact memory identifiers; missing identifiers are omitted |
 | `--limit` | flag | Maximum number of results per page |
 | `--offset` | flag | Zero-based pagination offset |
+| `--order-by` | flag | Sort by `created_at` (default) or `updated_at`, newest first |
 | `--include-content <BOOL>` | flag | Includes full context and content |
 | `--tag` | flag, repeatable | Tag required on every result |
 | `--memory-type` | flag | Required memory category |

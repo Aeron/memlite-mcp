@@ -3,8 +3,8 @@ use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::{Map, Value};
 
 use crate::db::{
-    MemoryAttrOutcome, MemoryAttrPhase, MemoryAttrPriority, MemoryAttrSeverity, MemoryAttrs,
-    MemoryStatus, MemoryType, TraverseDirection,
+    ListOrder, MemoryAttrOutcome, MemoryAttrPhase, MemoryAttrPriority, MemoryAttrSeverity,
+    MemoryAttrs, MemoryStatus, MemoryType, TraverseDirection,
 };
 
 const MEMORY_TYPE_GUIDANCE: &str = "Classify content, not activity or source.\n\
@@ -112,10 +112,15 @@ pub struct ListParams {
     /// Number of results to skip before returning a page. Defaults to zero.
     #[schemars(description = "Zero-based page offset (default 0).")]
     pub offset: Option<u32>,
-    /// Up to 100 exact numeric memory identifiers to fetch.
-    /// Missing records are omitted. Results are ordered newest first, regardless of input order.
+    /// Timestamp used to sort results before pagination.
     #[schemars(
-        description = "Exact numeric identifiers (max 100). Skip missing records. Newest first, not input order.",
+        description = "Newest first by `created_at` (default) or `updated_at`. Ties: larger identifier first."
+    )]
+    pub order_by: Option<ListOrder>,
+    /// Up to 100 exact numeric memory identifiers to fetch.
+    /// Missing records are omitted. The chosen timestamp order takes precedence over input order.
+    #[schemars(
+        description = "Exact numeric identifiers (max 100). Skip missing records. Use `order_by`, not input order.",
         length(max = 100)
     )]
     pub ids: Option<Vec<i64>>,

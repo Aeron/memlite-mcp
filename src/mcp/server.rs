@@ -226,9 +226,12 @@ impl MemServer {
         ))
     }
 
-    /// Returns memories ordered newest-first with optional tag filtering and pagination.
+    /// Returns memories ordered newest first with optional filters and pagination.
     #[tool(
-        description = "List memories, newest first. Page with `limit` and `offset`. Fetch exact records with `ids`. `include_content=true` (default): full context and content, no summary. `false`: compact blocks with summary. `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use."
+        description = "List memories, newest first. `order_by`: `created_at` (default) or `updated_at`. \
+            Page with `limit` and `offset`. Fetch exact records with `ids`. \
+            `include_content=true` (default): full context and content, no summary. `false`: compact blocks with summary. \
+            `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use."
     )]
     async fn memory_list(
         &self,
@@ -242,6 +245,7 @@ impl MemServer {
             .unwrap_or_else(|| p.ids.as_ref().map_or(20, |ids| ids.len() as u32))
             .min(100);
         let offset = p.offset.unwrap_or(0);
+        let order = p.order_by.unwrap_or_default();
         let Some(store) = self.store_if_present().await? else {
             return tool_text("memories: 0".to_owned());
         };
@@ -258,13 +262,13 @@ impl MemServer {
         };
         if p.include_content.unwrap_or(true) {
             let memories = store
-                .list(filter, limit, offset)
+                .list(filter, limit, offset, order)
                 .await
                 .map_err(ServerError::StoreOp)?;
             tool_text(render_list_results(&memories, true))
         } else {
             let memories = store
-                .list_compact(filter, limit, offset)
+                .list_compact(filter, limit, offset, order)
                 .await
                 .map_err(ServerError::StoreOp)?;
             tool_text(render_compact_list_results(&memories))

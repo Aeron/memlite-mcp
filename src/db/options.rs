@@ -100,6 +100,28 @@ impl SearchCutoffs {
     }
 }
 
+/// Timestamp used for newest-first list results.
+#[derive(
+    Clone, Copy, Debug, Default, serde::Deserialize, schemars::JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+pub enum ListOrder {
+    #[default]
+    CreatedAt,
+    UpdatedAt,
+}
+
+impl ListOrder {
+    /// Returns a fixed SQL column name for the requested order.
+    pub(super) const fn column(self) -> &'static str {
+        match self {
+            Self::CreatedAt => "created_at",
+            Self::UpdatedAt => "updated_at",
+        }
+    }
+}
+
 /// Shared pre-filter options for search and list queries.
 #[derive(Default)]
 pub struct FilterOptions<'a> {

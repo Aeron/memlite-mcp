@@ -105,8 +105,9 @@ summary.
 
 ## memory_list
 
-The tool lists memories newest first and supports pagination. It returns
-block text with RFC 3339 timestamps, folded relations, decay details only
+The tool lists memories newest first by creation time or last update time.
+It breaks timestamp ties by descending identifier before applying pagination.
+It returns block text with RFC 3339 timestamps, folded relations, decay details only
 when active, rounded `effective_confidence`, and an optional compact
 `freshness` warning.
 
@@ -118,7 +119,8 @@ for compact selection output, then fetch selected full memories with
 |---|---|---|
 | `limit` | no | Return at most this many results per page. The default is 20; the maximum is 100. |
 | `offset` | no | Set the zero-based pagination offset. The default is 0. |
-| `ids` | no | Provide up to 100 exact numeric memory identifiers. The tool omits missing identifiers and returns results newest first, not in input order. |
+| `order_by` | no | Sort by `created_at` (default) or `updated_at`, newest first. Revalidation does not change `updated_at`. |
+| `ids` | no | Provide up to 100 exact numeric memory identifiers. The tool omits missing identifiers and uses `order_by`, not input order. |
 | `include_content` | no | Include full context and content in each result. The default is true. |
 | `tags` | no | Return only memories that carry every given tag. |
 | `memory_type` | no | Return only memories of this type. |
