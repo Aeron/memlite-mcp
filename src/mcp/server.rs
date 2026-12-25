@@ -70,7 +70,8 @@ impl MemServer {
     /// Embeds all items through one batched FastEmbed call. Returns identifiers in input order.
     /// Fails atomically: if any item is invalid or any insert fails, nothing is written.
     #[tool(
-        description = "After work, store what saves future effort, even with no code changes: \
+        description = "Work may span sessions? Store one open `task`: goal, constraints, done checks. \
+            After work, store what saves future effort, even with no code changes: \
             findings from evaluations, audits, or reviews (`finding`); decisions + why; non-obvious facts; \
             confirmed bugs + cause/fix (`issue`); constraints, preferences, reusable research. \
             Store 1-100 memories. One embedding batch request; atomic insert. TOON object: `ids` in input order. \
@@ -229,6 +230,7 @@ impl MemServer {
     /// Returns memories ordered newest first with optional filters and pagination.
     #[tool(
         description = "List memories, newest first. `order_by`: `created_at` (default) or `updated_at`. \
+            Resume work? Filter `memory_type=task` + `status=open`; sort by `updated_at`. Scope with `tags` or `refs_contain`. \
             Page with `limit` and `offset`. Fetch exact records with `ids`. \
             `include_content=true` (default): full context and content, no summary. `false`: compact blocks with summary. \
             `effective_confidence`: >=0.8 reliable; 0.5 to <0.8 recheck for key decisions; <0.5 confirm before use."
@@ -313,7 +315,10 @@ impl MemServer {
 
     /// Updates one or more fields of an existing memory, re-embedding when `content` changes.
     #[tool(
-        description = "Update memory by `id`. Pass only fields to change; at least one required. Each update resets decay clock. Re-embed if `content` provided. No blank content or summary."
+        description = "Update memory by `id`. Handoff: update same `task` with progress, checks, blockers, next step. \
+            Done? Set `attrs.status=resolved`; keep other attrs. \
+            Pass only fields to change; at least one required. Each update resets decay clock. \
+            Re-embed if `content` provided. No blank content or summary."
     )]
     async fn memory_update(
         &self,

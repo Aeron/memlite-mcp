@@ -27,7 +27,7 @@ concern this codebase. Use `project` for general codebase facts and shared rules
 | `user` | Use this type for personal preferences, identity, or working style. Store shared repository rules as `project`. | "Prefers concise replies" |
 | `project` | Use this type for general codebase facts and shared rules, including the stack, current architecture, and constraints. Store the rationale for a choice as `decision`. | "This repository uses SQLite" |
 | `reference` | Use this type for reusable external or domain knowledge, including documentation, API details, and research synthesis. Store general codebase facts as `project`. | "SQLite WAL allows readers alongside a writer" |
-| `task` | Use this type for a concrete action or follow-up, including unfinished research. Store multi-step roadmaps as `plan`. | "Benchmark SQLite write throughput" |
+| `task` | Use this type for concrete work, including kickoff, handoff, and unfinished research. Store multi-step roadmaps as `plan`. | "Benchmark SQLite write throughput" |
 | `finding` | Use this type for an assessment or risk, including comparative evaluations, audit and review results, and suspected defects. Store confirmed defects as `issue`. | "Write contention may limit throughput" |
 | `issue` | Use this type for a confirmed defect or bug, including its root cause and fix. Store remediation actions as `task`. | "Concurrent writes fail because retries are missing" |
 | `decision` | Use this type for a recorded choice, including chosen or rejected options and the rationale. Store a recommendation alone as `finding`. | "Chose SQLite over a remote database to keep storage local" |
@@ -51,6 +51,27 @@ Store remediation actions separately as linked `task` records when useful.
 Discovering a fact during investigation does not make it a `finding`.
 Use `confidence` for uncertain facts. Completion does not change the type:
 resolved defects stay `issue`, and completed actions stay `task`.
+
+## Task continuity
+
+Use one `task` for work that may span sessions. At kickoff, set
+`attrs.status` to `open` and record the goal, constraints, and acceptance
+criteria. Before pausing, update the same record with progress, verification
+results, blockers, and the next concrete step. Put the next step in `summary`,
+point to files or commits in `refs`, and link durable findings or decisions
+through `relations` instead of duplicating them.
+
+When resuming, use the task identifier if known. Otherwise, list open tasks
+by last update. Scope to the current work with tags or `refs_contain`:
+
+```json
+{"memory_type":"task","status":"open","order_by":"updated_at","include_content":false,"tags":["storage"]}
+```
+
+Fetch the full record for the matching task, then check its claims against the
+current request and repository state. When done, record the outcome and set
+`attrs.status` to `resolved` without discarding other attributes or deleting the
+record.
 
 ## Typed attrs
 

@@ -12,6 +12,13 @@ List/search outputs: literal block text. `tags` and `refs`: JSON arrays. `relati
 
 Call `memory_search` before investigation, debugging, implementation, evaluation, audit, or review. Query by component, option, symptom, error, concept, or known trap. Recall prior findings, decisions, facts, constraints, and bug fixes. Check against current evidence.
 
+### Task kickoff, handoff, resume
+
+- Kickoff: work may span sessions? Reuse or store one `task` with `attrs.status: open`. Record goal, constraints, and how to tell when done.
+- Handoff: update same `task` before pausing. Keep goal. Record what changed, what checks showed, blockers, and next concrete step. Note failed attempts worth avoiding. Put current state and next step in `summary`. Point to files, commits, or tickets in `refs`. Link durable findings and decisions in `relations`.
+- Resume: know identifier? Fetch with `memory_list(ids=[...])`. Otherwise list relevant open tasks with `memory_type: task`, `status: open`, `order_by: updated_at`, `include_content: false`. Scope with tags or `refs_contain`. Fetch full record for matching task. Check current request and repo state before acting.
+- Done: update same `task` with outcome and set `attrs.status: resolved`. Keep other attrs. Keep task for history.
+
 ### After completing work
 
 Store what saves future effort before finishing, even with no code changes. Don't wait for ask:
@@ -32,7 +39,7 @@ Call `memory_tags` first; reuse tags. Then `memory_search` for same concept. Dis
 
 ### Searching vs listing
 
-`memory_search`: meaning + text matches, no recency boost, compact by default. Fetch selected full records with `memory_list(ids=[...])`. `memory_list` without `ids`: newest first. Need compact blocks? Pass `include_content: false`.
+`memory_search`: meaning + text matches, no recency boost, compact by default. Fetch selected full records with `memory_list(ids=[...])`. `memory_list`: newest first by `created_at` (default) or `updated_at`. Revalidation does not change `updated_at`. Need compact blocks? Pass `include_content: false`.
 
 ### Graph navigation
 
@@ -112,7 +119,7 @@ Grouping + filtering. Lowercase, singular where natural: `"auth"` not `"Authenti
 | `user` | Personal preferences, identity, working style; shared repo rules: `project` |
 | `project` | General codebase facts, shared rules, stack, current architecture, constraints; choice rationale: `decision` |
 | `reference` | Reusable domain/external knowledge, docs, API details, research synthesis; general codebase facts: `project` |
-| `task` | Concrete action or follow-up, including unfinished research; multi-step roadmap: `plan` |
+| `task` | Concrete work or follow-up, including kickoff, handoff, and unfinished research; roadmap: `plan` |
 | `finding` | Assessment/risk: comparative evaluations, audit/review results, suspected defects; confirmed bugs: `issue` |
 | `issue` | Confirmed defect, root cause, fix; remediation action: `task` |
 | `decision` | Recorded choice: chosen/rejected options, rationale; recommendation alone: `finding` |

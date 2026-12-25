@@ -221,9 +221,9 @@ pub enum MemoryType {
         description = "Reusable domain knowledge: docs, API details, research synthesis. Codebase facts: `project`."
     )]
     Reference,
-    /// A concrete action or follow-up, including unfinished research. Multi-step roadmaps belong to `plan`.
+    /// Concrete work or follow-up, including kickoff, handoff, and unfinished research.
     #[schemars(
-        description = "Concrete action or follow-up, including unfinished research. Multi-step roadmap: `plan`."
+        description = "Concrete work or follow-up, including unfinished research. Kickoff and handoff: same `task`. Roadmap: `plan`."
     )]
     Task,
     /// An assessment or risk, such as a comparison, review, audit result, or suspected defect.

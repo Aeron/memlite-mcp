@@ -14,6 +14,7 @@ const MEMORY_TYPE_GUIDANCE: &str = "Classify content, not activity or source.\n\
     confirmed bugs `issue`.\n\
     Problem records: `finding` or `issue`. Remediation: `task`. Recommendation alone: `finding`.\n\
     Project-local assessments, defects, choices, actions, roadmaps: specific type, not `project`.\n\
+    Kickoff and handoff: same `task` record. Link durable findings and decisions.\n\
     Uncertain facts: adjust `confidence`. Completion does not change type.";
 
 fn deserialize_attrs<'de, D: Deserializer<'de>>(
@@ -492,6 +493,7 @@ mod tests {
                 "Problem records: `finding` or `issue`",
                 "Recommendation alone: `finding`",
                 "specific type, not `project`",
+                "Kickoff and handoff: same `task`",
                 "Uncertain facts: adjust `confidence`",
                 "Completion does not change type",
             ] {
@@ -505,6 +507,7 @@ mod tests {
                 "Choice rationale: `decision`",
                 "research synthesis",
                 "unfinished research",
+                "Kickoff and handoff: same `task`",
                 "Confirmed defect: `issue`",
                 "Remediation action: `task`",
                 "Recommendation alone: `finding`",
