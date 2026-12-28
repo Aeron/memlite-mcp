@@ -87,6 +87,6 @@ its draft by hand.
 
 Use **Re-run failed jobs** to retry a failure. If staged artifacts have expired,
 rerun all jobs or dispatch the workflow on the tag (for example,
-`gh workflow run release.yml --ref 1.2.3`). Retries recheck the tag and expected
+`gh workflow run release.yml --ref 1.3.0`). Retries recheck the tag and expected
 assets without changing public GitHub releases. They skip crates.io versions
 already published.
